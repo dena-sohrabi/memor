@@ -218,8 +218,17 @@ final class PalBrain {
     @ObservationIgnored private var pendingRetry: Retry?
     @ObservationIgnored private var choiceAnswer: CheckedContinuation<String, Never>?
 
-    private static let maxToolRounds = 20
     private static let newTalkAfter: TimeInterval = 30 * 60
+    /// GPT's code workspace is thrown away after 20 minutes unused, and a
+    /// talk that points at a gone one fails. So a talk where GPT ran code
+    /// starts afresh after 15 quiet minutes (what mattered goes into her
+    /// memory, as with any new talk).
+    private static let newTalkAfterCode: TimeInterval = 15 * 60
+
+    /// GPT ran code in this talk.
+    private var usedGPTCode: Bool {
+        talk.mind == .openAI && history.contains { $0["type"] as? String == "code_interpreter_call" }
+    }
     /// With GPT, pictures stay in the last this many of your messages.
     private static let turnsWithPictures = 2
 
@@ -235,7 +244,8 @@ final class PalBrain {
             return
         }
         guard !isWorking else { return }
-        if !history.isEmpty, Date.now.timeIntervalSince(lastMessageAt) > Self.newTalkAfter {
+        let idle = Date.now.timeIntervalSince(lastMessageAt)
+        if !history.isEmpty, idle > Self.newTalkAfter || (idle > Self.newTalkAfterCode && usedGPTCode) {
             startNewTalk()
         }
         if history.isEmpty { beginTalk() }
@@ -260,7 +270,7 @@ final class PalBrain {
         let token = UUID()
         turnID = token
         // Claude keeps one effort for the whole talk, so its cache stays warm.
-        let effort = mind == .claude ? "medium" : (spoken ? "medium" : "high")
+        let effort = mind == .claude ? "high" : (spoken ? "medium" : "high")
         let retry = Retry(text: text, circle: circle, spoken: spoken)
         task = Task { [weak self] in
             await self?.runTurn(token: token, replyID: replyID, historyCount: historyCount, before: before, retry: retry, effort: effort, circle: circle)
@@ -316,7 +326,7 @@ final class PalBrain {
         if let model, model.mind == .claude {
             talk.tools = Self.claudeTools(definitions, filteringWebTools: model.hasFilteringWebTools)
         } else {
-            talk.tools = definitions
+            talk.tools = Self.withoutRefusedSettings(definitions)
         }
     }
 
@@ -419,12 +429,11 @@ final class PalBrain {
                 }
                 let text = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !text.isEmpty {
-                    let limit = isFocused ? 8_000 : 2_500
-                    notes.append("Text on \(name):\n" + String(text.prefix(limit)))
+                    notes.append("Text on \(name):\n" + text)
                 }
             }
             if let selection = snapshot.selection?.trimmingCharacters(in: .whitespacesAndNewlines), !selection.isEmpty {
-                notes.append("Text they selected on \(name): “\(String(selection.prefix(3_000)))”")
+                notes.append("Text they selected on \(name): “\(selection)”")
             }
             if PalMemoryStore.isOn, let item = PalMemoryStore.shared.item(page.palItemID), !item.notes.isEmpty {
                 notes.append("What you remember about “\(page.palItemTitle)”:\n" + item.notes.map { "- \($0.text)" }.joined(separator: "\n"))
@@ -471,7 +480,6 @@ final class PalBrain {
             await self?.offerChoices(question: question, options: options) ?? "They closed the options."
         }
         var earlier = ""
-        var rounds = 0
         /// Where the history is complete: after your message, or after the
         /// last tool results.
         var settled = historyCount
@@ -502,23 +510,15 @@ final class PalBrain {
                 earlier = reply(replyID)
             }
 
+            // No cap on steps: she keeps going until she's done, or you stop her.
             if round.calls.isEmpty {
-                if round.goOn, rounds < Self.maxToolRounds {
-                    rounds += 1
+                if round.goOn {
                     settled = history.count
                     continue
                 }
                 break
             }
-            rounds += 1
             var outputs: [(call: Call, outcome: PalTools.Outcome)] = []
-            if rounds > Self.maxToolRounds {
-                // Every call still gets an answer, so the history stays valid.
-                outputs = round.calls.map { (call: $0, outcome: PalTools.Outcome.text("Not run: this answer took too many steps. Tell them what you did so far.", isError: true)) }
-                history.append(contentsOf: toolResults(outputs))
-                setReply(Self.joined(earlier, "(That took me too many steps. Ask me to go on.)"), id: replyID)
-                break
-            }
             for call in round.calls {
                 if Task.isCancelled {
                     stop(replyID: replyID, settled: settled, historyCount: historyCount, before: before)
@@ -559,7 +559,49 @@ final class PalBrain {
 
     // MARK: GPT
 
+    /// GPT's newer optional tool settings it turned down, so later talks
+    /// leave them out from the start.
+    private static var refusedGPTSettings: Set<String> = []
+
+    /// Sends to GPT. If OpenAI turns down one of the newer optional tool
+    /// settings (a model that doesn't take it), she carries on without it
+    /// instead of failing.
     private func respondWithGPT(effort: String, turn: UUID, onText: (String) -> Void) async throws -> Round {
+        while true {
+            do {
+                return try await streamGPT(effort: effort, turn: turn, onText: onText)
+            } catch let error as OpenAIError {
+                // Only a setting it turned down, not, say, an expired code
+                // workspace (whose message names code_interpreter_call).
+                guard case .other(let message) = error,
+                      !message.contains("code_interpreter_call"), !message.localizedCaseInsensitiveContains("container"),
+                      let setting = Self.optionalGPTSettings.first(where: { message.contains($0) && !Self.refusedGPTSettings.contains($0) }) else {
+                    throw error
+                }
+                Self.refusedGPTSettings.insert(setting)
+                talk.tools = Self.withoutRefusedSettings(talk.tools)
+            }
+        }
+    }
+
+    /// Optional tool settings OpenAI might not take on every model.
+    private static let optionalGPTSettings = ["return_token_budget", "search_context_size", "code_interpreter"]
+
+    /// GPT's tools without the settings it turned down.
+    private static func withoutRefusedSettings(_ tools: [[String: Any]]) -> [[String: Any]] {
+        tools.compactMap { tool in
+            let type = tool["type"] as? String
+            if type == "code_interpreter" { return refusedGPTSettings.contains("code_interpreter") ? nil : tool }
+            guard type == "web_search" else { return tool }
+            var tool = tool
+            for setting in ["return_token_budget", "search_context_size"] where refusedGPTSettings.contains(setting) {
+                tool.removeValue(forKey: setting)
+            }
+            return tool
+        }
+    }
+
+    private func streamGPT(effort: String, turn: UUID, onText: (String) -> Void) async throws -> Round {
         let body: [String: Any] = [
             "model": talk.model?.id ?? OpenAIClient.brainModel,
             "instructions": talk.instructions,
@@ -567,7 +609,7 @@ final class PalBrain {
             "tools": talk.tools,
             "tool_choice": "auto",
             "reasoning": ["effort": effort],
-            "max_output_tokens": 32_000,
+            // No max_output_tokens: the model may write as much as it can.
             "store": false,
             "include": ["reasoning.encrypted_content"],
         ]
@@ -584,6 +626,9 @@ final class PalBrain {
                     self?.pausedForTools()
                 case "web_search_call":
                     self?.status = PalTools.status(for: "web_search")
+                    self?.pausedForTools()
+                case "code_interpreter_call":
+                    self?.status = PalTools.status(for: "code_interpreter")
                     self?.pausedForTools()
                 case "message":
                     // A second message in the same response starts a new paragraph.
@@ -649,7 +694,7 @@ final class PalBrain {
     private func respondWithClaude(effort: String, turn: UUID, onText: (String) -> Void) async throws -> Round {
         var body: [String: Any] = [
             "model": talk.model?.id ?? ClaudeClient.model,
-            "max_tokens": 64_000,
+            "max_tokens": 128_000,
             "system": talk.instructions,
             "tools": talk.tools,
             "tool_choice": ["type": "auto"],
@@ -779,17 +824,20 @@ final class PalBrain {
     }
 
     /// Claude's tools: hers as Claude tools, plus web search and web fetch
-    /// (the versions that filter results with code, on the models that have
-    /// them).
+    /// with no cap on how often (the versions that filter results with
+    /// code, on the models that have them), and code execution. The
+    /// filtering web tools run code themselves, so those models get no
+    /// second code tool (Anthropic advises against two).
     private static func claudeTools(_ definitions: [[String: Any]], filteringWebTools: Bool) -> [[String: Any]] {
         var tools: [[String: Any]] = filteringWebTools
             ? [
-                ["type": "web_search_20260209", "name": "web_search", "max_uses": 5],
-                ["type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 5],
+                ["type": "web_search_20260209", "name": "web_search"],
+                ["type": "web_fetch_20260209", "name": "web_fetch"],
             ]
             : [
-                ["type": "web_search_20250305", "name": "web_search", "max_uses": 5],
-                ["type": "web_fetch_20250910", "name": "web_fetch", "max_uses": 5],
+                ["type": "web_search_20250305", "name": "web_search"],
+                ["type": "web_fetch_20250910", "name": "web_fetch"],
+                ["type": "code_execution_20260521", "name": "code_execution"],
             ]
         for tool in definitions where tool["type"] as? String == "function" {
             guard let name = tool["name"] as? String, let parameters = tool["parameters"] else { continue }

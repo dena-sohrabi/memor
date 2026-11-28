@@ -81,7 +81,7 @@ final class PalHandwriting {
     /// The words near `area` (or all of them), in reading order. Words are
     /// numbered across the whole page, so an id means the same word
     /// whichever part of the page she looks at.
-    func list(_ drawing: PKDrawing, within area: CGRect?, limit: Int = 250) -> [PalInkGroup] {
+    func list(_ drawing: PKDrawing, within area: CGRect?, limit: Int = .max) -> [PalInkGroup] {
         let all = PalInkReading.groups(in: drawing, limit: .max)
         groups = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let near = area.map { area in all.filter { $0.rect.intersects(area) } } ?? all
@@ -193,7 +193,7 @@ enum PalInkReading {
 
     /// Handwritten lines, as boxes in page points, top to bottom: strokes
     /// side by side at about the same height make one line.
-    static func lines(in drawing: PKDrawing, within area: CGRect? = nil, limit: Int = 80) -> [CGRect] {
+    static func lines(in drawing: PKDrawing, within area: CGRect? = nil, limit: Int = .max) -> [CGRect] {
         var boxes = drawing.strokes
             .filter { $0.ink.inkType != .marker }
             .map(\.renderBounds)

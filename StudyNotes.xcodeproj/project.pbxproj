@@ -285,6 +285,7 @@
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Memor;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.education";
+				INFOPLIST_KEY_NSCalendarsWriteOnlyAccessUsageDescription = "Your study pal can put study sessions, exams and deadlines from your plans into your calendar. She can add events but never sees what's in it.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Your study pal listens when you tap her or the mic, so you can talk to her. What you say to her is sent to OpenAI to be turned into text.";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -322,6 +323,7 @@
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Memor;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.education";
+				INFOPLIST_KEY_NSCalendarsWriteOnlyAccessUsageDescription = "Your study pal can put study sessions, exams and deadlines from your plans into your calendar. She can add events but never sees what's in it.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Your study pal listens when you tap her or the mic, so you can talk to her. What you say to her is sent to OpenAI to be turned into text.";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

@@ -73,7 +73,11 @@ enum PalTools {
         let text: (String) -> [String: Any] = { ["type": "string", "description": $0] }
 
         var tools: [[String: Any]] = [
-            ["type": "web_search"],
+            // GPT's own web tools (Claude gets its own in `PalBrain.claudeTools`):
+            // search and open pages as much as it likes, with the most of
+            // each page, and run Python for maths, data and charts.
+            ["type": "web_search", "search_context_size": "high", "return_token_budget": "unlimited"],
+            ["type": "code_interpreter", "container": ["type": "auto"]],
             function("look_at",
                      "See part of a page sharply, to read small or unclear handwriting, check working, or see what's off screen. Give an area in page points, or all four as null for everything on the page. With label_handwriting, each handwritten word gets a numbered pink box (h1, h2…) with the id to use in erase_handwriting and move_handwriting. Returns a picture and the area it shows.",
                      ["page": page, "pdf_page": pdfPage,
@@ -159,7 +163,7 @@ enum PalTools {
                      ["page": page, "pdf_page": pdfPage, "text": text("The exact text to highlight."),
                       "color": ["type": "string", "enum": ["yellow", "green", "blue", "pink"]]]),
             function("read_pages",
-                     "Read the text of a PDF's pages, up to 10 at a time.",
+                     "Read the text of a PDF's pages: any range, the whole PDF if you need it.",
                      ["page": page, "from": ["type": "integer", "description": "First page, from 1."], "to": ["type": "integer", "description": "Last page."]]),
             function("search_notes",
                      "Search all their notebooks and PDFs (titles, page titles, typed notes and PDF text; not handwriting) for a word or topic. Returns where it comes up.",
@@ -169,7 +173,7 @@ enum PalTools {
                      ["question": text("A short question shown above the options."),
                       "options": [
                         "type": "array",
-                        "description": "Two to six options.",
+                        "description": "Two or more options.",
                         "items": [
                             "type": "object",
                             "properties": [
@@ -181,9 +185,10 @@ enum PalTools {
                         ] as [String: Any],
                       ] as [String: Any]]),
             function("set_reminder",
-                     "Remind them later with a notification, even if Memor is closed: to come back from a break, to review something, before an exam.",
-                     ["minutes": ["type": "number", "description": "How many minutes from now."],
-                      "message": text("What the notification says, in your voice, short.")]),
+                     "Remind them later with a notification, even if Memor is closed: to come back from a break, to review something, before an exam, or every day or week for a study plan. Any time from a minute to a year away.",
+                     ["minutes": ["type": "number", "description": "How many minutes from now. A repeating one comes every day (or week) at the time this lands on, starting at the next such time."],
+                      "message": text("What the notification says, in your voice, short."),
+                      "repeat": ["type": "string", "enum": ["never", "daily", "weekly"], "description": "daily or weekly repeats it at that same time (and weekday) from then on."]]),
             function("remember",
                      "Remember something for later talks: about the student, about how they like you to be, or about the notebook or PDF it concerns.",
                      ["text": text("One short sentence in the third person."),
@@ -206,8 +211,9 @@ enum PalTools {
                       "to_width": ["type": ["number", "null"], "description": "Width on the notebook page; the height follows. Null for the same size as on the PDF."]]),
         ]
         tools += PalAppTools.definitions()
+        tools += PalMoreTools.definitions()
         if canDraw {
-            let pictureWidth: [String: Any] = ["type": ["number", "null"], "description": "Width on the page, in page points; the height follows the picture's shape. Null for the usual size (at most 400 points a side)."]
+            let pictureWidth: [String: Any] = ["type": ["number", "null"], "description": "Width on the page, in page points, as big as you like; the height follows the picture's shape. Null for the usual size (400 points on its longer side)."]
             tools.append(function("add_image_from_web",
                                   "Put a picture from the web on a notebook page: at x and y, or beside what they circled or in view. Find a direct https link to an image file first (Wikimedia Commons is good). If it fails, try another link.",
                                   ["page": page, "image_url": text("Direct https link to the image file."), "description": text("What it shows."),
@@ -242,6 +248,7 @@ enum PalTools {
         switch name {
         case "web_search": PalActivity(text: "Searching the web…", symbol: "globe")
         case "web_fetch": PalActivity(text: "Reading a web page…", symbol: "safari")
+        case "code_execution", "code_interpreter", "bash_code_execution", "text_editor_code_execution": PalActivity(text: "Working it out…", symbol: "function")
         case "look_at": PalActivity(text: "Looking closely…", symbol: "eye")
         case "get_page_items": PalActivity(text: "Looking at your page…", symbol: "doc.text.magnifyingglass")
         case "erase_handwriting": PalActivity(text: "Erasing…", symbol: "eraser")
@@ -276,7 +283,7 @@ enum PalTools {
         case "recall": PalActivity(text: "Thinking back…", symbol: "clock.arrow.circlepath")
         case "add_image_from_web": PalActivity(text: "Finding a picture…", symbol: "photo.on.rectangle")
         case "draw_picture": PalActivity(text: "Creating an image…", symbol: "photo")
-        default: nil
+        default: PalMoreTools.status(for: name)
         }
     }
 
@@ -293,17 +300,20 @@ enum PalTools {
             }
             return outcome
         }
+        if let outcome = await PalMoreTools.run(name: name, input: input, context: context) {
+            return outcome
+        }
         switch name {
         case "search_notes":
             return .text(await PalLibrary.search(string(input["query"]) ?? ""))
         case "offer_choices":
             return await offerChoices(input, context: context)
         case "set_reminder":
-            return await PalReminders.schedule(minutes: number(input["minutes"]) ?? 0, message: string(input["message"]) ?? "")
+            return await PalReminders.schedule(minutes: number(input["minutes"]) ?? 0, message: string(input["message"]) ?? "", repeats: string(input["repeat"]) ?? "never")
         case "remember":
             return remember(input)
         case "recall":
-            let found = PalMemoryStore.shared.recall(string(input["query"]) ?? "")
+            let found = PalMemoryStore.shared.recall(string(input["query"]) ?? "", limit: 40)
             return .text(found.isEmpty ? "Nothing about that in what you remember." : found.joined(separator: "\n"))
         case "add_image_from_web":
             return await addImage(input, context: context)
@@ -399,7 +409,7 @@ enum PalTools {
             guard let width = number(input["width"]), let height = number(input["height"]), width > 0, height > 0 else {
                 return .text("width and height must give the size of the box to draw in, in page points.", isError: true)
             }
-            let size = CGSize(width: min(width, 2_000), height: min(height, 2_000))
+            let size = CGSize(width: min(width, 20_000), height: min(height, 20_000))
             let penWidth = number(input["pen_width"]).map { CGFloat(min(max($0, 0.5), 20)) }
             let drawn = page.palDraw(strokes, at: point(input["x"], input["y"]), size: size, color: PalColor.parse(string(input["color"])), penWidth: penWidth, in: place)
             return .text(drawn.result, isError: drawn.isError, changedPage: !drawn.isError)
@@ -445,7 +455,7 @@ enum PalTools {
 
         case "read_pages":
             let from = max(Int(number(input["from"]) ?? 1), 1)
-            let to = min(max(Int(number(input["to"]) ?? Double(from)), from), from + 9)
+            let to = max(Int(number(input["to"]) ?? Double(from)), from)
             guard let text = page.palReadPages((from - 1)...(to - 1)) else {
                 return .text("That page is a notebook page, not a PDF.", isError: true)
             }
@@ -846,10 +856,10 @@ enum PalLibrary {
         let pdfs = (try? context.fetch(FetchDescriptor<PDFItem>(sortBy: [SortDescriptor(\.lastOpenedAt, order: .reverse)]))) ?? []
         var lines: [String] = []
         if !notebooks.isEmpty {
-            lines.append("Notebooks: " + notebooks.prefix(30).map { "“\($0.title)”" }.joined(separator: ", "))
+            lines.append("Notebooks: " + notebooks.map { "“\($0.title)”" }.joined(separator: ", "))
         }
         if !pdfs.isEmpty {
-            lines.append("PDFs: " + pdfs.prefix(30).map { "“\($0.title)”" }.joined(separator: ", "))
+            lines.append("PDFs: " + pdfs.map { "“\($0.title)”" }.joined(separator: ", "))
         }
         return lines.joined(separator: "\n")
     }
@@ -891,14 +901,14 @@ enum PalLibrary {
             for box in pdf.textBoxes ?? [] where !box.isDeleted && matches(box.plainText) {
                 found.append("PDF “\(pdf.title)”, page \((box.pageIndex ?? 0) + 1), their note: \(snippet(box.plainText))")
             }
-            if files.count < 40 { files.append((pdf.title, pdf.id, pdf.fileName)) }
+            files.append((pdf.title, pdf.id, pdf.fileName))
         }
         let phrase = words.max { $0.count < $1.count } ?? query
         let inPDFs = await Task.detached(priority: .userInitiated) { searchPDFs(files, for: query, fallback: phrase) }.value
         found += inPDFs
 
         guard !found.isEmpty else { return "“\(query)” doesn't come up in their titles, typed notes or PDFs. (Handwriting can't be searched.)" }
-        return found.prefix(30).joined(separator: "\n") + (found.count > 30 ? "\n…and \(found.count - 30) more." : "")
+        return found.prefix(300).joined(separator: "\n") + (found.count > 300 ? "\n…and \(found.count - 300) more. Search for something narrower to see them." : "")
     }
 
     /// The text of PDFs, searched away from the main thread.
@@ -911,7 +921,7 @@ enum PalLibrary {
             if hits.isEmpty, fallback != query {
                 hits = document.findString(fallback, withOptions: [.caseInsensitive, .diacriticInsensitive])
             }
-            for hit in hits.prefix(3) {
+            for hit in hits.prefix(20) {
                 guard let page = hit.pages.first else { continue }
                 let line = hit.copy() as? PDFSelection
                 line?.extendForLineBoundaries()
@@ -929,10 +939,13 @@ enum PalLibrary {
 /// closed.
 @MainActor
 enum PalReminders {
-    static func schedule(minutes: Double, message: String) async -> PalTools.Outcome {
+    /// Her reminders' ids start with this, so she lists only her own.
+    private static let prefix = "pal.reminder."
+
+    static func schedule(minutes: Double, message: String, repeats: String = "never") async -> PalTools.Outcome {
         let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard minutes > 0, minutes <= 60 * 24 * 14, !message.isEmpty else {
-            return .text("Give a time from 1 minute to 2 weeks away, and a message.", isError: true)
+        guard minutes > 0, minutes <= 60 * 24 * 366, !message.isEmpty else {
+            return .text("Give a time from 1 minute to a year away, and a message.", isError: true)
         }
         let center = UNUserNotificationCenter.current()
         let allowed = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
@@ -943,14 +956,60 @@ enum PalReminders {
         content.title = StudyPalCharacter.name ?? "Your study pal"
         content.body = message
         content.sound = .default
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(60, minutes * 60), repeats: false)
+        let first = Date.now.addingTimeInterval(max(60, minutes * 60))
+        let trigger: UNNotificationTrigger
+        let calendar = Calendar.current
+        switch repeats {
+        case "daily":
+            trigger = UNCalendarNotificationTrigger(dateMatching: calendar.dateComponents([.hour, .minute], from: first), repeats: true)
+        case "weekly":
+            trigger = UNCalendarNotificationTrigger(dateMatching: calendar.dateComponents([.weekday, .hour, .minute], from: first), repeats: true)
+        default:
+            trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(60, minutes * 60), repeats: false)
+        }
+        let id = prefix + UUID().uuidString
         do {
-            try await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: trigger))
+            try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
         } catch {
             return .text("Couldn't set the reminder.", isError: true)
         }
-        let at = Date.now.addingTimeInterval(minutes * 60).formatted(date: .omitted, time: .shortened)
-        return .text("Set: a notification at \(at) saying “\(message)”.")
+        let time = first.formatted(date: .omitted, time: .shortened)
+        let when = switch repeats {
+        case "daily": "every day at \(time)"
+        case "weekly": "every \(first.formatted(.dateTime.weekday(.wide))) at \(time)"
+        default: first.formatted(date: calendar.isDateInToday(first) ? .omitted : .abbreviated, time: .shortened)
+        }
+        return .text("Set (id \(id)): a notification \(when) saying “\(message)”.")
+    }
+
+    /// Her reminders still to come, one per line.
+    static func list() async -> String {
+        let wanted = Self.prefix
+        let lines: [String] = await withCheckedContinuation { continuation in
+            UNUserNotificationCenter.current().getPendingNotificationRequests { @Sendable requests in
+                let lines = requests.filter { $0.identifier.hasPrefix(wanted) }.map { request -> String in
+                    var next: Date?
+                    var repeating = false
+                    if let trigger = request.trigger as? UNCalendarNotificationTrigger {
+                        next = trigger.nextTriggerDate()
+                        repeating = trigger.repeats
+                    } else if let trigger = request.trigger as? UNTimeIntervalNotificationTrigger {
+                        next = trigger.nextTriggerDate()
+                    }
+                    let when = next.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "soon"
+                    return "- id \(request.identifier): “\(request.content.body)”, next \(when)\(repeating ? ", repeating" : "")"
+                }
+                continuation.resume(returning: lines)
+            }
+        }
+        return lines.isEmpty ? "No reminders are waiting." : "Reminders still to come:\n" + lines.joined(separator: "\n")
+    }
+
+    static func cancel(_ ids: [String]) -> PalTools.Outcome {
+        let ids = ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.hasPrefix(prefix) }
+        guard !ids.isEmpty else { return .text("Give reminder ids from list_reminders.", isError: true) }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+        return .text("Cancelled \(ids.count) reminder\(ids.count == 1 ? "" : "s").")
     }
 }
 
@@ -966,9 +1025,10 @@ final class PalNotificationDelegate: NSObject, UNUserNotificationCenterDelegate,
 // MARK: - Downloading pictures
 
 /// Downloads a picture she found, carefully: HTTPS only, no cookies or
-/// cache, at most 15 MB, and only if the server says it's an image.
+/// cache, at most 100 MB. Whether it's really a picture is checked when
+/// it's read (`ImageImport.prepare`), since some servers don't say.
 enum ImageDownloader {
-    private static let maxBytes = 15_000_000
+    private static let maxBytes = 100_000_000
 
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
@@ -976,7 +1036,7 @@ enum ImageDownloader {
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
-        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForRequest = 60
         return URLSession(configuration: configuration)
     }()
 
@@ -989,9 +1049,6 @@ enum ImageDownloader {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw OpenAIError.other("The image link didn't work.")
-        }
-        guard (http.mimeType ?? "").hasPrefix("image/") else {
-            throw OpenAIError.other("That link isn't an image file.")
         }
         guard data.count <= maxBytes else {
             throw OpenAIError.other("That image is too large.")

@@ -95,6 +95,8 @@ struct AIPrice: Sendable {
 enum AIPricing {
     /// Each web search, from either company: $10 per 1,000.
     static let webSearch = 0.01
+    /// Each code workspace GPT opens to run code: $0.03.
+    static let codeContainer = 0.03
 
     /// Text models: her minds and her memory.
     static let text: [String: AIPrice] = [
@@ -514,6 +516,9 @@ final class ClaudeUsageMeter {
 }
 
 enum OpenAIUsage {
+    /// Code workspaces already in the usage log.
+    @MainActor private static var chargedContainers: Set<String> = []
+
     /// A Responses API `usage` object (and the response's output, for the
     /// web searches in it), logged.
     @MainActor
@@ -526,10 +531,14 @@ enum OpenAIUsage {
         record.output = usage?["output_tokens"] as? Int ?? 0
         record.reasoning = (usage?["output_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? Int ?? 0
         record.webSearches = output.filter { $0["type"] as? String == "web_search_call" }.count
+        // A talk reuses its code workspace, so each one is charged once.
+        let containers = Set(output.filter { $0["type"] as? String == "code_interpreter_call" }.compactMap { $0["container_id"] as? String })
+            .subtracting(chargedContainers)
+        chargedContainers.formUnion(containers)
         record.cost = AIPricing.textCost(
             model: model, input: record.input, cachedInput: record.cachedInput,
             cacheWrite: 0, output: record.output, webSearches: record.webSearches
-        )
+        ) + Double(containers.count) * AIPricing.codeContainer
         AIUsageStore.shared.add(record)
     }
 

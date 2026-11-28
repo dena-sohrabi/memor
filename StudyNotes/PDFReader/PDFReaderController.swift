@@ -703,7 +703,7 @@ extension PDFReaderController: PalPage {
         let picture = render(page: index, area: nil)
         var text = "Page \(index + 1) of \(document.pageCount)."
         if let pageText = document.page(at: index)?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !pageText.isEmpty {
-            text += "\n\n" + String(pageText.prefix(20_000))
+            text += "\n\n" + pageText
         }
         let notes = palNotes(pageIndex: index)
         if !notes.isEmpty { text += "\n\nTheir typed notes on this page:\n" + notes }
@@ -999,7 +999,7 @@ extension PDFReaderController: PalPage {
         let range = lower...min(max(pages.upperBound, lower), last)
         return range.map { index in
             let text = document.page(at: index)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return "Page \(index + 1):\n" + (text.isEmpty ? "(no text: it may be a scan or a picture; use look_at to see it)" : String(text.prefix(12_000)))
+            return "Page \(index + 1):\n" + (text.isEmpty ? "(no text: it may be a scan or a picture; use look_at to see it)" : text)
         }
         .joined(separator: "\n\n")
     }
