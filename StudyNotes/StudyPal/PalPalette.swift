@@ -108,7 +108,7 @@ struct PalPalette: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if brain.messages.isEmpty {
+                    if !brain.messages.contains(where: \.isShown) {
                         Text(pal.hasKey
                              ? "Write to me, or tap the mic and talk. Circle anything on your page to show me."
                              : "I need an API key to think. Add one in Settings.")
@@ -119,7 +119,7 @@ struct PalPalette: View {
                         }
                     }
 
-                    ForEach(brain.messages) { message in
+                    ForEach(brain.messages.filter(\.isShown)) { message in
                         PalMessageView(
                             message: message,
                             isFinished: isFinished(message),
@@ -129,7 +129,7 @@ struct PalPalette: View {
                         )
                     }
 
-                    if brain.isWorking, !brain.isAnswering {
+                    if brain.isWorking, !brain.isAnswering, !brain.isCheckingIn || brain.status != nil {
                         PalStatusLine(activity: brain.status ?? .thinking, hasHalo: false)
                     }
 
@@ -200,7 +200,7 @@ struct PalPalette: View {
         if pal.attachedCircle != nil {
             return ["What does this mean?", "Explain this", "Check my work", "Write the answer beside it"]
         }
-        if brain.messages.isEmpty, pal.hasKey {
+        if !brain.messages.contains(where: \.isShown), pal.hasKey {
             return PalWorkspace.shared.focusedPage == nil
                 ? ["What should I study now?", "Quiz me on something"]
                 : ["Explain what's on my page", "Quiz me on this", "Did I get this right?"]
@@ -505,7 +505,7 @@ struct PalComposeBar: View {
                 .disabled(!pal.hasKey)
                 .padding(.vertical, 10)
                 .padding(.leading, 16)
-            if !pal.brain.messages.isEmpty {
+            if pal.brain.messages.contains(where: \.isShown) {
                 Button { pal.openPalette() } label: {
                     Image(systemName: "bubble.left.and.bubble.right")
                         .font(.system(size: 16, weight: .semibold))

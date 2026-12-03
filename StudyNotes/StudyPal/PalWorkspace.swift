@@ -64,9 +64,14 @@ protocol PalPage: AnyObject {
     /// Changes whenever the page does (or, in a PDF, when the student turns
     /// to another page), so she knows when to take a fresh look.
     var palVersion: Int { get }
+    /// Goes up with every change to what's on it (ink, notes, highlights,
+    /// pictures), but not with scrolling, for noticing when they write.
+    var palContentVersion: Int { get }
+    /// On a PDF, the page in view (from 0); nil on a notebook page.
+    var palPageInView: Int? { get }
     /// The window it's in.
     var palWindow: UIWindow? { get }
-    /// Notebook pages take pictures; PDFs don't.
+    /// Whether pictures can go on it (notebook pages and PDFs both take them).
     var canAddImages: Bool { get }
 
     /// What's on screen, and the page's text.

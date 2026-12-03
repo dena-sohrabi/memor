@@ -261,6 +261,8 @@ struct PalOverlay: View {
             return heard.isEmpty ? "I'm listening…" : heard
         }
         if let error = brain.errorText { return error }
+        // A check-in where she hasn't decided to say anything (yet).
+        if let last = brain.messages.last(where: { $0.role == .pal }), !last.isShown { return nil }
         let reply = brain.messages.last { $0.role == .pal }?.text ?? ""
         if brain.isWorking {
             if brain.status != nil { return nil }
@@ -406,6 +408,10 @@ struct PalOverlay: View {
         // What you said is still being turned into text: she's on it.
         if pal.listener.isTranscribing { return .thinking }
         guard brain.isWorking, brain.pendingChoice == nil else { return .idle }
+        // Checking in on her own: no humming or looks until she's decided
+        // to say or do something, so staying quiet goes unnoticed.
+        if brain.isCheckingIn, brain.status == nil,
+           brain.messages.last(where: { $0.role == .pal })?.isShown != true { return .idle }
         // A reply she'll say out loud: she thinks until her voice starts.
         let willSpeak = pal.isVoiceMode && (pal.call.isOn || pal.speaker.isAvailable)
         return brain.isAnswering && !willSpeak ? .talking : .thinking

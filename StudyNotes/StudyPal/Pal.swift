@@ -19,6 +19,9 @@ import UserNotifications
 /// - Circle something on a page and it goes to her right away, or with the
 ///   voice message you're in the middle of.
 /// - She's always there, in the window you're using.
+/// - Now and then she checks in on her own, at a good moment (you turned
+///   a PDF page, or stopped writing): she steps in only when something
+///   would really help, and otherwise stays quiet (`PalCheckIns`).
 @MainActor
 @Observable
 final class Pal {
@@ -28,6 +31,7 @@ final class Pal {
     let speaker = StudyPalSpeaker()
     let listener = StudyPalListener()
     let call = PalCall()
+    let checkIns = PalCheckIns()
 
     /// Her chat card is open.
     var isPaletteOpen = false
@@ -79,7 +83,12 @@ final class Pal {
         let circle: PalCircle?
         /// In a call, the hand-off it answers.
         var delegation: String?
+        /// Not from you: a check-in she makes on her own (`PalCheckIns`).
+        var checkIn = false
     }
+
+    /// When you last talked to her, typed, or circled something.
+    @ObservationIgnored private(set) var lastTalkedAt = Date.distantPast
 
     /// Where the reply being written goes in a call.
     private enum CallReply {
@@ -102,6 +111,13 @@ final class Pal {
     private init() {
         brain.onReply = { [weak self] text, isComplete in
             guard let self else { return }
+            // A check-in is said out loud only once she's decided to say
+            // something, so "(quiet)" is never spoken.
+            if self.inFlight?.checkIn == true, self.callReply == nil, !self.speaksReply,
+               self.isVoiceMode, self.speaker.isAvailable, !PalBrain.isQuiet(text) {
+                self.speaksReply = true
+                self.speaker.begin(answering: "")
+            }
             if isComplete { self.inFlight = nil }
             if let reply = self.callReply {
                 // In a call, the whole answer goes at once, to be said.
@@ -124,7 +140,7 @@ final class Pal {
         // call, the call is told quietly instead: it has already said
         // something while her mind works.
         brain.onPause = { [weak self] text in
-            guard let self else { return }
+            guard let self, !PalBrain.isQuiet(text) || self.inFlight?.checkIn != true else { return }
             if case .delegation(let id) = self.callReply {
                 self.call.note("Your mind is working on it, and said so far: " + text, for: id)
                 return
@@ -156,6 +172,7 @@ final class Pal {
             self?.brain.isWorking ?? false
         }
         UNUserNotificationCenter.current().delegate = PalNotificationDelegate.shared
+        checkIns.start(for: self)
     }
 
     // MARK: Talking
@@ -165,6 +182,7 @@ final class Pal {
     func send(_ text: String, spoken: Bool = false, delegation: String? = nil) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || attachedCircle != nil else { return }
+        lastTalkedAt = .now
         // Answering options she showed isn't a new message.
         if brain.pendingChoice != nil, attachedCircle == nil {
             brain.answerChoice(saying: text)
@@ -172,6 +190,12 @@ final class Pal {
         }
         var message = Outgoing(text: text, spoken: spoken, circle: attachedCircle, delegation: delegation)
         attachedCircle = nil
+        if brain.isCheckingIn {
+            // You come first: her check-in gives way.
+            queued = message
+            interrupt()
+            return
+        }
         if brain.isWorking {
             // Two messages while she's answering go together, answering
             // the later hand-off. In a call, so does the one she's on:
@@ -211,7 +235,17 @@ final class Pal {
 
     private func deliver(_ message: Outgoing) {
         guard !brain.isWorking else {
-            queued = message
+            if !message.checkIn { queued = message }
+            return
+        }
+        if message.checkIn {
+            // Said out loud (in Voice mode) only once she decides to say
+            // something: see `brain.onReply`.
+            speaksReply = false
+            callReply = nil
+            inFlight = message
+            brain.send(message.text, spoken: false, checkIn: true)
+            if !brain.isWorking { inFlight = nil }
             return
         }
         if call.isOn {
@@ -249,10 +283,30 @@ final class Pal {
         brain.cancel()
     }
 
+    // MARK: Checking in
+
+    /// Whether now is a time she could check in: she has a mind, and
+    /// nothing's going on with her (no answer, call, recording, circling,
+    /// options or voice).
+    var isFreeToCheckIn: Bool {
+        hasKey && !brain.isWorking && brain.pendingChoice == nil && queued == nil
+            && !call.isOn && !listener.isListening && !listener.isTranscribing
+            && !speaker.isTalking && !isCircling && attachedCircle == nil
+    }
+
+    /// Lets her look at what you're doing and decide on her own whether to
+    /// step in. `note`: what's happening, for her (`PalCheckIns`).
+    func checkIn(_ note: String) {
+        guard isFreeToCheckIn else { return }
+        deliver(Outgoing(text: note, spoken: false, circle: nil, checkIn: true))
+    }
+
     // MARK: Calls
 
     /// You tapped her in Voice mode, with a Live server set up: she picks up.
     func startCall() {
+        lastTalkedAt = .now
+        if brain.isCheckingIn { interrupt() }
         // An answer to a voice message still on its way: the call says it.
         if brain.isWorking, speaksReply { callReply = .say }
         hush()
@@ -327,6 +381,8 @@ final class Pal {
     /// a Live server: she listens until you tap again to send
     /// (`finishRecording`), however long you pause.
     func startRecording() {
+        lastTalkedAt = .now
+        if brain.isCheckingIn { interrupt() }
         hush()
         if isVoiceMode { speaker.warmUp() }
         listener.start()
@@ -366,6 +422,9 @@ final class Pal {
         circlingPage = nil
         isCircling = false
         attachedCircle = circle
+        lastTalkedAt = .now
+        // Her check-in gives way to what you circled.
+        if brain.isCheckingIn { interrupt() }
         if !isVoiceMode { isPaletteOpen = true }
         guard !listener.isListening, hasKey else { return }
         guard isVoiceMode || !brain.isWorking else { return }

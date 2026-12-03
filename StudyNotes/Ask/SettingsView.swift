@@ -16,6 +16,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(StudyPalVoice.isEnabledKey) private var palSounds = true
     @AppStorage(StudyPalSpeaker.isEnabledKey) private var palSpeaks = true
+    @AppStorage(PalCheckIns.isEnabledKey) private var palChecksIn = true
     @AppStorage(StudyPalSpeaker.voiceKey) private var palVoice = StudyPalSpeaker.defaultVoice
     @AppStorage(StudyPalCharacter.nameKey) private var palName = ""
     @AppStorage(PalMemoryStore.isOnKey) private var remembers = true
@@ -121,8 +122,11 @@ struct SettingsView: View {
                 Toggle(isOn: $palSounds) {
                     SettingsLabel("Sounds", systemImage: "speaker.wave.2.fill", color: .pink)
                 }
+                Toggle(isOn: $palChecksIn) {
+                    SettingsLabel("Check In on Her Own", systemImage: "sparkles", color: .orange)
+                }
             } footer: {
-                Text("In Voice mode, tap her to talk: with Live Calls on, that calls her (just talk, and tap her again to hang up); otherwise, talk and tap again to send a voice message. Hold her and let go to switch between Voice (she talks with you) and Chat (she only writes).")
+                Text("In Voice mode, tap her to talk: with Live Calls on, that calls her (just talk, and tap her again to hang up); otherwise, talk and tap again to send a voice message. Hold her and let go to switch between Voice (she talks with you) and Chat (she only writes). With Check In on Her Own, she looks in when you finish a PDF page or stop writing for a bit, and steps in only when something would really help (at most a few times an hour).")
             }
 
             Section {

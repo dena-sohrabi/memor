@@ -4,11 +4,11 @@ import SwiftData
 import UIKit
 
 /// The PDF reader: continuous scrolling, resume where you left off,
-/// highlights, Pencil ink and typed notes.
+/// highlights, Pencil ink, typed notes and pictures.
 ///
 /// The PDF file is never written to. Highlights become `PDFAnnotation`s
-/// that are rebuilt from the database each time the PDF opens. Ink and text
-/// notes live in a per-page overlay (`PageOverlayView`).
+/// that are rebuilt from the database each time the PDF opens. Pictures,
+/// ink and text notes live in a per-page overlay (`PageOverlayView`).
 final class PDFReaderController: UIViewController {
     let document: PDFDocument
     let item: PDFItem
@@ -47,6 +47,20 @@ final class PDFReaderController: UIViewController {
     /// The handwritten words she was last shown on each page, so she can
     /// erase or move them.
     private var palHandwriting: [Int: PalHandwriting] = [:]
+
+    /// The selection around a picture, above the pages.
+    private let imageSelection = ImageSelectionOverlay()
+    private lazy var images = PDFImageCoordinator(
+        pdf: item,
+        modelContext: modelContext,
+        pdfView: pdfView,
+        selection: imageSelection,
+        hooks: .init(
+            undoManager: { [weak self] in self?.undoManager },
+            contentChanged: { [weak self] in self?.scheduleSave() },
+            overlay: { [weak self] index in self?.overlays[index] }
+        )
+    )
 
     private lazy var textBoxes = TextBoxCoordinator(modelContext: modelContext, hooks: .init(
         undoManager: { [weak self] in self?.undoManager },
@@ -145,6 +159,11 @@ final class PDFReaderController: UIViewController {
             redo: { [weak self] in self?.redo() ?? false }
         )
 
+        imageSelection.frame = view.bounds
+        imageSelection.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(imageSelection)
+        _ = images
+
         askLasso.frame = view.bounds
         askLasso.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         askLasso.onSelection = { [weak self] rect in self?.finishCircle(in: rect) }
@@ -160,6 +179,7 @@ final class PDFReaderController: UIViewController {
         super.viewDidLayoutSubviews()
         guard !didRestorePosition, pdfView.bounds.height > 0 else { return }
         didRestorePosition = true
+        images.attachToScrolling()
         // Wait a turn so PDFView has finished its own layout.
         Task { [weak self] in self?.restorePosition() }
     }
@@ -213,6 +233,8 @@ final class PDFReaderController: UIViewController {
         }
         if newTool != .select { pdfView.clearSelection() }
         if newTool != .text { view.endEditing(true) }
+        // With the Text tool, a tap on a picture adds a note there.
+        images.isEnabled = newTool != .text
         if inking {
             becomeFirstResponder()
             toolPicker.setVisible(true, forFirstResponder: self)
@@ -329,6 +351,7 @@ final class PDFReaderController: UIViewController {
 
     @objc private func scaleChanged() {
         updateTextSharpness()
+        images.updateOverlay()
         schedulePositionSave()
     }
 
@@ -556,6 +579,8 @@ final class PDFReaderController: UIViewController {
         let hit = pdfView.hitTest(location, with: nil)
         if hit?.enclosingTextBox != nil || hit is UIControl { return }
         textBoxes.clearSelection()
+        // A tap on a picture selects it (`PDFImageCoordinator`).
+        if tool != .text, images.hasImage(at: location) { return }
 
         switch tool {
         case .text:
@@ -600,6 +625,7 @@ extension PDFReaderController: @preconcurrency PDFPageOverlayViewProvider {
         toolPicker.addObserver(overlay.canvasView)
         overlay.inkEnabled = tool == .ink
         overlays[pageIndex] = overlay
+        images.showImages(on: overlay)
 
         for box in item.textBoxes ?? [] where box.pageIndex == pageIndex && !box.isDeleted {
             textBoxes.showView(for: box)
@@ -614,6 +640,7 @@ extension PDFReaderController: @preconcurrency PDFPageOverlayViewProvider {
             scheduleSave()
         }
         textBoxes.forgetViews(in: overlay.textLayer)
+        images.forgetViews(on: overlay)
         toolPicker.removeObserver(overlay.canvasView)
         if overlays[overlay.pageIndex] === overlay {
             overlays[overlay.pageIndex] = nil
@@ -669,9 +696,9 @@ extension PDFReaderController: UIGestureRecognizerDelegate {
 
 // MARK: - The study pal
 
-/// On a PDF, the study pal reads the pages, sees your ink and notes on
-/// them, and can write, mark and highlight. The PDF file itself and your
-/// own ink stay as they are.
+/// On a PDF, the study pal reads the pages, sees your ink, notes and
+/// pictures on them, and can write, mark, highlight and add pictures. The
+/// PDF file itself and your own ink stay as they are.
 extension PDFReaderController: PalPage {
     var palStableID: UUID { item.id }
     var palItemID: UUID { item.id }
@@ -680,8 +707,10 @@ extension PDFReaderController: PalPage {
     var palWhere: String { "page \(editor.currentPageIndex + 1) of \(document.pageCount)" }
     /// The page in view counts too: turning to another page is a new page for her.
     var palVersion: Int { contentVersion &* 100_000 &+ editor.currentPageIndex }
+    var palContentVersion: Int { contentVersion }
+    var palPageInView: Int? { editor.currentPageIndex }
     var palWindow: UIWindow? { view.window }
-    var canAddImages: Bool { false }
+    var canAddImages: Bool { true }
 
     private func pageIndex(_ index: Int?) -> Int {
         min(max(index ?? editor.currentPageIndex, 0), max(document.pageCount - 1, 0))
@@ -785,8 +814,9 @@ extension PDFReaderController: PalPage {
     }
 
     /// A picture of an area of a page (page points from its top-left; nil
-    /// for all of it) with the PDF, your highlights, your ink and your typed
-    /// notes, as sharp as she can read it, and numbered boxes on `labels`.
+    /// for all of it) with the PDF, your highlights, pictures, your ink and
+    /// your typed notes, as sharp as she can read it, and numbered boxes on
+    /// `labels`.
     private func render(page index: Int, area: CGRect?, labels: [PalInkGroup] = []) -> (image: Data, size: CGSize)? {
         guard let page = document.page(at: index) else { return nil }
         let box = page.bounds(for: .cropBox)
@@ -802,6 +832,7 @@ extension PDFReaderController: PalPage {
             }
         }
         let notes = (item.textBoxes ?? []).filter { !$0.isDeleted && $0.pageIndex == index && !$0.plainText.isEmpty }
+        let pictures = images.pictures(on: index).filter { $0.frame.intersects(area) }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -815,10 +846,11 @@ extension PDFReaderController: PalPage {
             cg.scaleBy(x: scale, y: -scale)
             page.draw(with: .cropBox, to: cg)
             cg.restoreGState()
-            // Ink and notes are in page points from the top-left.
+            // Pictures, ink and notes are in page points from the top-left.
             cg.saveGState()
             cg.scaleBy(x: scale, y: scale)
             cg.translateBy(x: -area.minX, y: -area.minY)
+            for shown in pictures { shown.image.draw(in: shown.frame) }
             inkImage?.draw(in: area)
             for note in notes {
                 let frame = CGRect(x: note.x, y: note.y, width: note.width, height: textBoxes.height(of: note.id))
@@ -1017,7 +1049,7 @@ extension PDFReaderController: PalPage {
         let notes: [[String: Any]] = (item.textBoxes ?? [])
             .filter { !$0.isDeleted && $0.pageIndex == index }
             .sorted { ($0.y, $0.x) < ($1.y, $1.x) }
-            .map { box in
+            .map { box -> [String: Any] in
                 [
                     "id": box.id.uuidString,
                     "kind": "text",
@@ -1038,13 +1070,13 @@ extension PDFReaderController: PalPage {
         let description: [String: Any] = [
             "coordinates": "Points on PDF page \(index + 1), from its top-left corner. x grows to the right, y grows down.",
             "page_size": ["width": size.width.rounded(), "height": size.height.rounded()],
-            "items": notes,
+            "items": notes + images.describeImages(on: index),
             "handwriting": words,
             "highlights": highlights,
             "text_lines": textLineItems(on: index).map { line -> [String: Any] in
                 ["id": line.id, "x": line.rect.minX.rounded(), "y": line.rect.minY.rounded(), "width": line.rect.width.rounded(), "height": line.rect.height.rounded(), "text": String(line.text.prefix(70))]
             },
-            "note": "Items are the student's typed notes. Handwriting is listed word by word with ids for erase_handwriting and move_handwriting; use look_at with label_handwriting to see which is which. text_lines are the PDF's own lines of text, with ids for write_by_hand's after_line (their text may come out back to front or in odd letter forms; go by where they are, and look_at when unsure). The PDF's own text can't be changed, and pictures can't be added to a PDF.",
+            "note": "Items are the student's typed notes and pictures. Handwriting is listed word by word with ids for erase_handwriting and move_handwriting; use look_at with label_handwriting to see which is which. text_lines are the PDF's own lines of text, with ids for write_by_hand's after_line (their text may come out back to front or in odd letter forms; go by where they are, and look_at when unsure). The PDF's own text can't be changed.",
         ]
         return PalJSON.string(description)
     }
@@ -1060,7 +1092,8 @@ extension PDFReaderController: PalPage {
 
     /// Where to put something new on a page, as its top-left corner: as
     /// close as it can to just right of what was circled (or the top of
-    /// the page), covering none of the PDF's text, the ink or the notes.
+    /// the page), covering none of the PDF's text, the ink, the notes or
+    /// the pictures.
     private func freeSpot(for size: CGSize, on index: Int, near: CGRect?) -> CGPoint {
         if near != palPlacedNear {
             palPlacedNear = near
@@ -1071,6 +1104,7 @@ extension PDFReaderController: PalPage {
         taken += ink(on: index).strokes.map(\.renderBounds)
         taken += (item.textBoxes ?? []).filter { !$0.isDeleted && $0.pageIndex == index }
             .map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: textBoxes.height(of: $0.id)) }
+        taken += images.frames(on: index)
         taken += palPlaced
         let preferred = near.map { CGPoint(x: $0.maxX + 12, y: $0.minY) } ?? CGPoint(x: 40, y: 60)
         let spot = PalSpot.find(for: size, preferred: preferred, visible: page, taken: taken, below: page.maxY - size.height - 8)
@@ -1094,7 +1128,29 @@ extension PDFReaderController: PalPage {
         return textBoxes.insertBox(at: spot, width: width, text: text, pageIndex: index, color: color ?? .black)
     }
 
-    func palAddImage(_ image: PreparedImage, at origin: CGPoint?, width: CGFloat?, in place: PalPlace) -> (id: UUID, frame: CGRect)? { nil }
+    /// Puts a picture on a page, even one that isn't on screen (it shows
+    /// when they get there). On its own, it's a third of the page wide at
+    /// most, so it fits beside the text.
+    func palAddImage(_ image: PreparedImage, at origin: CGPoint?, width: CGFloat?, in place: PalPlace) -> (id: UUID, frame: CGRect)? {
+        let index = pageIndex(place.pageIndex)
+        let page = CGRect(origin: .zero, size: pageSize(index))
+        guard page.width > 0, page.height > 0 else { return nil }
+        var size = CanvasImageCoordinator.defaultSize(of: image)
+        if let width, width.isFinite, width > 0 {
+            // Its own shape, at the width she asked for.
+            size = CGSize(width: width, height: size.height * width / max(size.width, 1))
+        } else {
+            let fit = min(1, page.width / 3 / max(size.width, 1), page.height / 3 / max(size.height, 1))
+            size = CGSize(width: size.width * fit, height: size.height * fit)
+        }
+        // No bigger than the page, less a small margin.
+        let room = page.insetBy(dx: 8, dy: 8)
+        let shrink = min(1, room.width / max(size.width, 1), room.height / max(size.height, 1))
+        size = CGSize(width: max(size.width * shrink, 16), height: max(size.height * shrink, 16))
+        let spot = origin.map { clamped($0, size: size, on: index) } ?? freeSpot(for: size, on: index, near: place.near)
+        let frame = PDFImageCoordinator.kept(CGRect(origin: spot, size: size), within: page)
+        return (images.add(image, frame: frame, pageIndex: index), frame)
+    }
 
     func palWrite(_ text: String, at origin: CGPoint?, anchor: PalWriteAnchor?, letterHeight: CGFloat?, bold: Bool, color: UIColor?, in place: PalPlace) -> (result: String, isError: Bool) {
         let index = pageIndex(place.pageIndex)
@@ -1197,6 +1253,9 @@ extension PDFReaderController: PalPage {
     }
 
     func palMoveItem(_ id: UUID, to origin: CGPoint) -> String? {
+        if let index = images.pageIndex(of: id) {
+            return images.changeImage(id, origin: origin, page: CGRect(origin: .zero, size: pageSize(index)))
+        }
         guard let box = textBoxes.box(id), let index = box.pageIndex else { return Self.unknownNote }
         let origin = clamped(origin, size: CGSize(width: box.width, height: 40), on: index)
         UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseInOut]) {
@@ -1206,6 +1265,9 @@ extension PDFReaderController: PalPage {
     }
 
     func palResizeItem(_ id: UUID, width: CGFloat) -> String? {
+        if let index = images.pageIndex(of: id) {
+            return images.changeImage(id, width: width, page: CGRect(origin: .zero, size: pageSize(index)))
+        }
         guard let box = textBoxes.box(id), let index = box.pageIndex else { return Self.unknownNote }
         let width = min(width, max(pageSize(index).width - box.x, 80))
         UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseInOut]) {
@@ -1215,17 +1277,19 @@ extension PDFReaderController: PalPage {
     }
 
     func palEditText(_ id: UUID, text: String) -> String? {
-        textBoxes.replaceText(id: id, with: text) ? nil : Self.unknownNote
+        if images.hasImage(id) { return "Pictures can't be edited, only moved, resized or deleted." }
+        return textBoxes.replaceText(id: id, with: text) ? nil : Self.unknownNote
     }
 
     func palDeleteItem(_ id: UUID) -> String? {
+        if images.hasImage(id) { return images.deleteImage(id) }
         guard textBoxes.box(id) != nil else { return Self.unknownNote }
         textBoxes.removeBox(id: id, undoable: true)
         return nil
     }
 
     func palHasItem(_ id: UUID) -> Bool {
-        textBoxes.box(id) != nil
+        textBoxes.box(id) != nil || images.hasImage(id)
     }
 
     func palRecolor(notes: [UUID], ink: [String], region: CGRect?, color: UIColor, pageIndex index: Int?) -> (result: String, isError: Bool) {
@@ -1234,7 +1298,7 @@ extension PDFReaderController: PalPage {
         let colored = notes.filter { textBoxes.setColor(id: $0, to: color) }
         if !colored.isEmpty { done.append("Colored \(colored.count) typed note\(colored.count == 1 ? "" : "s").") }
         for id in notes where !colored.contains(id) {
-            problems.append("No typed note with id \(id.uuidString) in this PDF.")
+            problems.append(images.hasImage(id) ? "Pictures keep their own colors." : "No typed note with id \(id.uuidString) in this PDF.")
         }
         if !ink.isEmpty || region != nil {
             let index = pageIndex(index)
@@ -1249,7 +1313,7 @@ extension PDFReaderController: PalPage {
         return ((done + problems).joined(separator: " "), false)
     }
 
-    private static let unknownNote = "No typed note with that id. Call get_page_items for the current ids."
+    private static let unknownNote = "No typed note or picture with that id in this PDF. Call get_page_items for the current ids."
 
     /// Keeps something on its page.
     private func clamped(_ origin: CGPoint, size: CGSize, on index: Int) -> CGPoint {

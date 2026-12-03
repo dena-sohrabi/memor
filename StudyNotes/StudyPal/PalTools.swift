@@ -218,12 +218,12 @@ enum PalTools {
         if canDraw {
             let pictureWidth: [String: Any] = ["type": ["number", "null"], "description": "Width on the page, in page points, as big as you like; the height follows the picture's shape. Null for the usual size (400 points on its longer side)."]
             tools.append(function("add_image_from_web",
-                                  "Put a picture from the web on a notebook page: at x and y, or beside what they circled or in view. Find a direct https link to an image file first (Wikimedia Commons is good). If it fails, try another link.",
-                                  ["page": page, "image_url": text("Direct https link to the image file."), "description": text("What it shows."),
+                                  "Put a picture from the web on a notebook page or a PDF page: at x and y, or beside what they circled or in view. Find a direct https link to an image file first (Wikimedia Commons is good). If it fails, try another link.",
+                                  ["page": page, "pdf_page": pdfPage, "image_url": text("Direct https link to the image file."), "description": text("What it shows."),
                                    "x": x, "y": y, "width": pictureWidth]))
             tools.append(function("draw_picture",
-                                  "Draw a new picture with an image model and put it on a notebook page: at x and y, or beside what they circled or in view. Write a detailed prompt: subject, style, colors, and any labels spelled out exactly (few and short). For diagrams that sit on their notes, ask for a clean, simple style with a transparent background; the see-through margin is trimmed, so the picture's frame is what's drawn. Not for anything on a PDF (use clip_from_pdf). Takes up to a minute.",
-                                  ["page": page, "prompt": text("What to draw, in detail."), "description": text("A short description."),
+                                  "Draw a new picture with an image model and put it on a notebook page or a PDF page: at x and y, or beside what they circled or in view. Write a detailed prompt: subject, style, colors, and any labels spelled out exactly (few and short). For diagrams that sit on their notes or beside a PDF's text, ask for a clean, simple style with a transparent background; the see-through margin is trimmed, so the picture's frame is what's drawn. On a PDF, find free space with get_page_items (the margins, or the end of a page) and keep it small enough not to cover the text. To copy something that's already on a PDF, use clip_from_pdf instead. Takes up to a minute.",
+                                  ["page": page, "pdf_page": pdfPage, "prompt": text("What to draw, in detail."), "description": text("A short description."),
                                    "transparent_background": ["type": "boolean"],
                                    "x": x, "y": y, "width": pictureWidth]))
         }
@@ -527,7 +527,7 @@ enum PalTools {
     }
 
     private static func addImage(_ input: [String: Any], context: Context) async -> Outcome {
-        guard let target = openPage(for: input), target.canAddImages else { return .text("Pictures can only go on notebook pages.", isError: true) }
+        guard let target = openPage(for: input), target.canAddImages else { return .text("No open notebook page or PDF to put the picture on.", isError: true) }
         guard let link = string(input["image_url"]), let url = URL(string: link) else { return .text("`image_url` must be a link.", isError: true) }
         let pageID = target.palPageID
         let place = placement(for: input, on: target, circle: context.circle)
@@ -540,8 +540,8 @@ enum PalTools {
                   let added = page.palAddImage(prepared, at: point(input["x"], input["y"]), width: number(input["width"]).map { CGFloat($0) }, in: place) else {
                 return .text("Couldn't add the picture. The page may have closed.", isError: true)
             }
-            let outcome = Outcome.text("Added a picture with id \(added.id.uuidString) at \(describe(added.frame)).", changedPage: true)
-            record("add_image_from_web", input, outcome, on: page, pageIndex: nil)
+            let outcome = Outcome.text("Added a picture with id \(added.id.uuidString) \(spot(of: added.frame, on: page, place: place)).", changedPage: true)
+            record("add_image_from_web", input, outcome, on: page, pageIndex: place.pageIndex)
             return outcome
         } catch {
             return .text("\(error.localizedDescription) Try another link.", isError: true)
@@ -549,7 +549,7 @@ enum PalTools {
     }
 
     private static func drawPicture(_ input: [String: Any], context: Context) async -> Outcome {
-        guard let target = openPage(for: input), target.canAddImages else { return .text("Pictures can only go on notebook pages.", isError: true) }
+        guard let target = openPage(for: input), target.canAddImages else { return .text("No open notebook page or PDF to put the picture on.", isError: true) }
         guard let prompt = string(input["prompt"]), !prompt.isEmpty else { return .text("`prompt` must say what to draw.", isError: true) }
         let pageID = target.palPageID
         let place = placement(for: input, on: target, circle: context.circle)
@@ -561,8 +561,8 @@ enum PalTools {
                   let added = page.palAddImage(prepared, at: point(input["x"], input["y"]), width: number(input["width"]).map { CGFloat($0) }, in: place) else {
                 return .text("Couldn't add the picture. The page may have closed.", isError: true)
             }
-            let outcome = Outcome.text("Drew a picture and added it with id \(added.id.uuidString) at \(describe(added.frame)).", changedPage: true)
-            record("draw_picture", input, outcome, on: page, pageIndex: nil)
+            let outcome = Outcome.text("Drew a picture and added it with id \(added.id.uuidString) \(spot(of: added.frame, on: page, place: place)).", changedPage: true)
+            record("draw_picture", input, outcome, on: page, pageIndex: place.pageIndex)
             return outcome
         } catch is CancellationError {
             return .text("Stopped.", isError: true)
@@ -655,11 +655,12 @@ enum PalTools {
     /// A notebook page for a clip: the one named, or the open one (the one
     /// they're using first).
     private static func notebookPage(for input: [String: Any]) -> PalPage? {
+        let isNotebook: (PalPage) -> Bool = { $0.palKind == .notebook && $0.canAddImages }
         if let name = string(input["page"]), !name.isEmpty {
-            return PalWorkspace.shared.page(shortID: name).flatMap { $0.canAddImages ? $0 : nil }
+            return PalWorkspace.shared.page(shortID: name).flatMap { isNotebook($0) ? $0 : nil }
         }
         let workspace = PalWorkspace.shared
-        return (workspace.visiblePages + workspace.openPages).first { $0.canAddImages }
+        return (workspace.visiblePages + workspace.openPages).first(where: isNotebook)
     }
 
     /// The PDF to copy from: named by its open page's name (P1) or its
@@ -683,6 +684,14 @@ enum PalTools {
         descriptor.fetchLimit = 1
         guard let pdf = (try? context.fetch(descriptor))?.first else { return nil }
         return (pdf.id, pdf.fileName, pdf.title)
+    }
+
+    /// Where a picture went, as she reads it: on a PDF, which of its pages
+    /// too.
+    private static func spot(of frame: CGRect, on page: PalPage, place: PalPlace) -> String {
+        guard page.palKind == .pdf else { return "at \(describe(frame))" }
+        let which = place.pageIndex.map { "page \($0 + 1)" } ?? page.palWhere
+        return "on the PDF's \(which) at \(describe(frame))"
     }
 
     /// An area, as she reads it.

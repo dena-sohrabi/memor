@@ -1139,6 +1139,8 @@ extension NotebookCanvasController: PalPage {
     }
 
     var palVersion: Int { contentVersion &* 10_000 &+ viewportVersion }
+    var palContentVersion: Int { contentVersion }
+    var palPageInView: Int? { nil }
     var palWindow: UIWindow? { view.window }
     var canAddImages: Bool { true }
 

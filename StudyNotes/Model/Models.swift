@@ -201,6 +201,9 @@ final class PDFItem {
     var pageInk: [PageInk]? = []
     @Relationship(deleteRule: .cascade, inverse: \TextBox.pdf)
     var textBoxes: [TextBox]? = []
+    /// Pictures on its pages (each has its `pageIndex`).
+    @Relationship(deleteRule: .cascade, inverse: \CanvasImage.pdf)
+    var images: [CanvasImage]? = []
     @Relationship(deleteRule: .cascade, inverse: \AskThread.pdf)
     var askThreads: [AskThread]? = []
 
@@ -253,11 +256,13 @@ final class PageInk {
     }
 }
 
-/// An image on a notebook page. It sits under the ink, so you can write on it.
+/// An image on a notebook page, or on a page of a PDF. It sits under the
+/// ink, so you can write on it.
 @Model
 final class CanvasImage {
     var id: UUID = UUID()
-    /// Frame in canvas points.
+    /// Frame in canvas points (on a PDF, in its page's points from the
+    /// top-left).
     var x: Double = 0
     var y: Double = 0
     var width: Double = 300
@@ -270,6 +275,9 @@ final class CanvasImage {
     /// JPEG (or PNG when it has transparency), at most 2048 pixels on its longest side.
     @Attribute(.externalStorage) var imageData: Data? = nil
     var page: NotebookPage? = nil
+    /// On a PDF: the PDF, and which of its pages (from 0).
+    var pdf: PDFItem? = nil
+    var pageIndex: Int? = nil
 
     var frame: CGRect {
         get { CGRect(x: x, y: y, width: width, height: height) }
@@ -390,6 +398,7 @@ struct CanvasImageSnapshot: Sendable {
     let zIndex: Int
     let createdAt: Date
     let imageData: Data?
+    let pageIndex: Int?
 
     init(_ image: CanvasImage) {
         id = image.id
@@ -398,6 +407,7 @@ struct CanvasImageSnapshot: Sendable {
         zIndex = image.zIndex
         createdAt = image.createdAt
         imageData = image.imageData
+        pageIndex = image.pageIndex
     }
 
     func makeModel() -> CanvasImage {
@@ -405,6 +415,7 @@ struct CanvasImageSnapshot: Sendable {
         image.isLocked = isLocked
         image.zIndex = zIndex
         image.createdAt = createdAt
+        image.pageIndex = pageIndex
         return image
     }
 }

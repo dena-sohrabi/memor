@@ -19,11 +19,15 @@ final class StudyPDFView: PDFView {
     }
 }
 
-/// Sits on top of one PDF page: a transparent PencilKit canvas for ink and
-/// a layer for typed notes. Its coordinates are page points with a top-left
-/// origin, which is how ink and text notes are stored.
+/// Sits on top of one PDF page: a layer for pictures, a transparent
+/// PencilKit canvas for ink over them, and a layer for typed notes. Its
+/// coordinates are page points with a top-left origin, which is how
+/// pictures, ink and text notes are stored.
 final class PageOverlayView: UIView {
     let pageIndex: Int
+    /// Pictures never take touches: they're selected with a tap on the
+    /// page (`PDFImageCoordinator`).
+    let imageLayer = UIView()
     let canvasView = PKCanvasView()
     let textLayer = PassthroughView()
 
@@ -54,6 +58,9 @@ final class PageOverlayView: UIView {
         canvasView.contentInsetAdjustmentBehavior = .never
         canvasView.isUserInteractionEnabled = false
         canvasView.drawingGestureRecognizer.isEnabled = false
+        imageLayer.isUserInteractionEnabled = false
+        imageLayer.clipsToBounds = true
+        addSubview(imageLayer)
         addSubview(canvasView)
         addSubview(textLayer)
     }
@@ -62,6 +69,7 @@ final class PageOverlayView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        imageLayer.frame = bounds
         canvasView.frame = bounds
         canvasView.contentSize = bounds.size
         textLayer.frame = bounds

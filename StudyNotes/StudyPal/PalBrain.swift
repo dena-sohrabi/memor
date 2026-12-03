@@ -135,6 +135,25 @@ final class PalBrain {
         /// What was circled with it (JPEG).
         var circled: Data?
         var wasSpoken = false
+        /// Part of a check-in she made on her own (`PalCheckIns`): the note
+        /// that started it never shows, and her reply shows only once she
+        /// decided to say something.
+        var isCheckIn = false
+
+        /// Shown in her chat card.
+        var isShown: Bool {
+            guard isCheckIn else { return true }
+            return role == .pal && !PalBrain.isQuiet(text)
+        }
+    }
+
+    /// What she answers a check-in with when nothing would help right now.
+    nonisolated static let quietReply = "(quiet)"
+
+    /// A check-in reply that's (so far) her staying quiet, or nothing yet.
+    nonisolated static func isQuiet(_ text: String) -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return text.isEmpty || quietReply.hasPrefix(text) || text.hasPrefix(quietReply)
     }
 
     private(set) var messages: [Message] = []
@@ -149,6 +168,8 @@ final class PalBrain {
     private(set) var finishedReplies = 0
     /// Options waiting for you to pick one.
     private(set) var pendingChoice: PalChoice?
+    /// The turn running now is a check-in she started on her own.
+    private(set) var isCheckingIn = false
 
     /// She's writing her reply, rather than thinking or using a tool.
     var isAnswering: Bool {
@@ -186,6 +207,7 @@ final class PalBrain {
         let text: String
         let circle: PalCircle?
         let spoken: Bool
+        var checkIn = false
     }
 
     /// A tool she called.
@@ -217,6 +239,10 @@ final class PalBrain {
     @ObservationIgnored private var turnID = UUID()
     @ObservationIgnored private var pendingRetry: Retry?
     @ObservationIgnored private var choiceAnswer: CheckedContinuation<String, Never>?
+    /// For a check-in that's running: how many page changes she'd made
+    /// before it, and when the last message before it was, so a check-in
+    /// where she stays quiet leaves no trace.
+    @ObservationIgnored private var checkInStart: (pageChanges: Int, lastMessageAt: Date)?
 
     private static let newTalkAfter: TimeInterval = 30 * 60
     /// GPT's code workspace is thrown away after 20 minutes unused, and a
@@ -236,9 +262,12 @@ final class PalBrain {
 
     /// Sends what you said or typed, with what you circled. `spoken`: you
     /// said it out loud, so she answers the way she would out loud.
-    func send(_ text: String, circle: PalCircle? = nil, spoken: Bool) {
+    /// `checkIn`: nobody said anything; `text` is Memor's note about the
+    /// moment (`PalCheckIns`), and she decides whether to step in.
+    func send(_ text: String, circle: PalCircle? = nil, spoken: Bool, checkIn: Bool = false) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || circle != nil else { return }
+        if checkIn, isWorking || pendingChoice != nil { return }
         if pendingChoice != nil, circle == nil {
             answerChoice(saying: text)
             return
@@ -253,25 +282,28 @@ final class PalBrain {
         canRetry = false
         pendingRetry = nil
         guard let mind = talk.mind else {
-            errorText = "I need an API key to think. Add one in Settings."
+            if !checkIn { errorText = "I need an API key to think. Add one in Settings." }
             return
         }
+        let lastMessageBefore = lastMessageAt
         lastMessageAt = .now
 
-        messages.append(Message(role: .student, text: text, circled: circle?.image, wasSpoken: spoken))
+        messages.append(Message(role: .student, text: text, circled: circle?.image, wasSpoken: spoken, isCheckIn: checkIn))
         let before = talk
         talk.userTurns += 1
-        let parts = content(for: text, circle: circle, spoken: spoken)
+        let parts = content(for: text, circle: circle, spoken: spoken, checkIn: checkIn)
         let historyCount = history.count
         history.append(Self.userMessage(parts, for: mind))
-        messages.append(Message(role: .pal, text: "", wasSpoken: spoken))
+        messages.append(Message(role: .pal, text: "", wasSpoken: spoken, isCheckIn: checkIn))
         let replyID = messages[messages.count - 1].id
         isWorking = true
+        isCheckingIn = checkIn
+        checkInStart = checkIn ? (pageChanges: pageChanges, lastMessageAt: lastMessageBefore) : nil
         let token = UUID()
         turnID = token
         // Claude keeps one effort for the whole talk, so its cache stays warm.
         let effort = mind == .claude ? "high" : (spoken ? "medium" : "high")
-        let retry = Retry(text: text, circle: circle, spoken: spoken)
+        let retry = Retry(text: text, circle: circle, spoken: spoken, checkIn: checkIn)
         task = Task { [weak self] in
             await self?.runTurn(token: token, replyID: replyID, historyCount: historyCount, before: before, retry: retry, effort: effort, circle: circle)
         }
@@ -312,6 +344,8 @@ final class PalBrain {
         canRetry = false
         pendingRetry = nil
         isWorking = false
+        isCheckingIn = false
+        checkInStart = nil
         status = nil
     }
 
@@ -336,6 +370,7 @@ final class PalBrain {
         guard messages.count > rememberedCount, messages.contains(where: { $0.role == .student }) else { return }
         rememberedCount = messages.count
         let lines = messages.compactMap { message -> PalLine? in
+            guard message.isShown else { return nil }
             var text = message.text
             if message.circled != nil { text = "(circled part of a page) " + text }
             guard !text.isEmpty else { return nil }
@@ -382,7 +417,7 @@ final class PalBrain {
     }
 
     /// Your message, after what's on your screen right now.
-    private func content(for text: String, circle: PalCircle?, spoken: Bool) -> [Part] {
+    private func content(for text: String, circle: PalCircle?, spoken: Bool, checkIn: Bool = false) -> [Part] {
         let workspace = PalWorkspace.shared
         let pages = Array(workspace.visiblePages.prefix(3))
         let focused = workspace.focusedPage
@@ -450,6 +485,10 @@ final class PalBrain {
             parts.append(.image(circle.image, detail: "high"))
         }
 
+        if checkIn {
+            parts.append(.text("No message from them: this is a check-in, your chance to step in on your own. \(text)\n\nDecide whether one thing would really help them learn right now. If so, do it and say it briefly. If not, reply with exactly \(Self.quietReply) and do nothing."))
+            return parts
+        }
         var said = text.isEmpty ? "(They circled this without saying anything.)" : text
         if spoken { said = "(said out loud) " + said }
         parts.append(.text("Their message: " + said))
@@ -472,6 +511,8 @@ final class PalBrain {
         defer {
             if turnID == token {
                 isWorking = false
+                isCheckingIn = false
+                checkInStart = nil
                 status = nil
                 task = nil
             }
@@ -543,9 +584,28 @@ final class PalBrain {
                 return
             }
         }
+        if retry.checkIn, Self.isQuiet(reply(replyID)) {
+            settleQuietCheckIn(replyID: replyID, historyCount: historyCount, before: before)
+            onReply?("", true)
+            return
+        }
         finishedReplies += 1
         onReply?(reply(replyID), true)
         if messages.count - rememberedCount >= 12 { rememberTalk() }
+    }
+
+    /// She stayed quiet at a check-in. If she didn't touch a page either,
+    /// it's as if it never happened, so it costs nothing in later turns;
+    /// otherwise what she did is kept, without a reply to show.
+    private func settleQuietCheckIn(replyID: Message.ID, historyCount: Int, before: Talk) {
+        let start = checkInStart
+        messages.removeAll { $0.id == replyID }
+        guard let start, start.pageChanges == pageChanges else { return }
+        if history.count > historyCount { history.removeSubrange(historyCount...) }
+        talk.seen = before.seen
+        talk.userTurns = before.userTurns
+        lastMessageAt = start.lastMessageAt
+        if let last = messages.last, last.role == .student, last.isCheckIn { messages.removeLast() }
     }
 
     /// Streams one response from the talk's mind. `turn`: the message it
@@ -932,9 +992,21 @@ final class PalBrain {
             if history.count > historyCount { history.removeSubrange(historyCount...) }
             talk.seen = before.seen
             talk.userTurns = before.userTurns
+            if isCheckingIn {
+                // A check-in cut short before she did anything: gone.
+                if let start = checkInStart { lastMessageAt = start.lastMessageAt }
+                if let index = messages.firstIndex(where: { $0.id == replyID }), index > 0, messages[index - 1].isCheckIn {
+                    messages.remove(at: index - 1)
+                }
+                messages.removeAll { $0.id == replyID }
+                onReply?("", true)
+                return
+            }
         }
         if let index = messages.firstIndex(where: { $0.id == replyID }) {
-            if messages[index].text.isEmpty {
+            if messages[index].isCheckIn, Self.isQuiet(messages[index].text) {
+                messages.remove(at: index)
+            } else if messages[index].text.isEmpty {
                 messages.remove(at: index)
             } else {
                 messages[index].text += " …"
@@ -947,6 +1019,17 @@ final class PalBrain {
     /// sends your message again; if she had, what she did is kept and you
     /// can ask her to go on (so nothing is done twice).
     private func fail(_ message: String, replyID: Message.ID, settled: Int, historyCount: Int, before: Talk, retry: Retry) {
+        if retry.checkIn {
+            // Nobody asked, so nobody sees it fail: what she finished stays.
+            if history.count > settled { history.removeSubrange(settled...) }
+            if settled == historyCount {
+                settleQuietCheckIn(replyID: replyID, historyCount: historyCount, before: before)
+            } else if let index = messages.firstIndex(where: { $0.id == replyID }), Self.isQuiet(messages[index].text) {
+                messages.remove(at: index)
+            }
+            onReply?("", true)
+            return
+        }
         if history.count > settled { history.removeSubrange(settled...) }
         if settled == historyCount {
             if history.count > historyCount { history.removeSubrange(historyCount...) }
