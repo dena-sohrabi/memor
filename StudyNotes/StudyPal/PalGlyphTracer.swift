@@ -72,8 +72,17 @@ nonisolated enum PalGlyphTracer {
         _ = CTFontGetAdvancesForGlyphs(ctFont, .horizontal, &glyph, &advance, 1)
         let scale = capPixels / font.capHeight
         var transform = CGAffineTransform(scaleX: scale, y: scale)
-        guard let outline = CTFontCreatePathForGlyph(ctFont, glyph, &transform), !outline.isEmpty,
-              let raster = Raster(outline) else { return nil }
+        guard let outline = CTFontCreatePathForGlyph(ctFont, glyph, &transform), !outline.isEmpty else { return nil }
+        return trace(outline, advance: advance.width / font.capHeight, maxStrokes: 16, maxSize: 4, rightToLeft: false)
+    }
+
+    /// Traces an outline (in pixels, `capPixels` to a capital letter, y up)
+    /// into pen strokes, or nil when it has no ink, is bigger than
+    /// `maxSize` capital-letter heights or breaks into more than
+    /// `maxStrokes` lines. Right to left, each line starts at its right and
+    /// the lines go from right to left, as Persian is written.
+    private static func trace(_ outline: CGPath, advance: CGFloat, maxStrokes: Int, maxSize: CGFloat, rightToLeft: Bool) -> Letter? {
+        guard let raster = Raster(outline, maxSide: capPixels * maxSize) else { return nil }
         let width = raster.width, height = raster.height
 
         var skeleton = raster.ink
@@ -92,13 +101,75 @@ nonisolated enum PalGlyphTracer {
         let thickness = max(2 * CGFloat(middles[middles.count / 2]) / 3 - 1, 1)
 
         let found = lines(in: skeleton, width: width, height: height, thickness: thickness)
-        guard !found.isEmpty, found.count <= 16 else { return nil }
+        guard !found.isEmpty, found.count <= maxStrokes else { return nil }
         // From pixels (row 0 at the top) to capital-letter heights, y up.
         let left = CGFloat(raster.originX), top = CGFloat(raster.originY + height)
         let strokes = found.map { line -> [CGPoint] in
-            written(line.map { CGPoint(x: (left + $0.x + 0.5) / capPixels, y: (top - $0.y - 0.5) / capPixels) })
+            written(line.map { CGPoint(x: (left + $0.x + 0.5) / capPixels, y: (top - $0.y - 0.5) / capPixels) }, rightToLeft: rightToLeft)
         }
-        return Letter(advance: advance.width / font.capHeight, strokes: writingOrder(strokes), thickness: thickness / capPixels)
+        return Letter(advance: advance, strokes: writingOrder(strokes, rightToLeft: rightToLeft), thickness: thickness / capPixels)
+    }
+
+    // MARK: Persian
+
+    /// A font for Persian (and other Arabic-script) words. They're traced a
+    /// whole word at a time: Persian letters join and change shape with
+    /// their neighbours, so tracing them one by one would break them apart.
+    struct ScriptFont: Sendable {
+        /// Its PostScript name.
+        let name: String
+        /// How tall an alef stands at size 100. An alef is as tall as a
+        /// Latin capital in her writing, so this is one capital-letter height.
+        let unit: CGFloat
+    }
+
+    /// The letters, digits and marks a font needs for Persian.
+    private static let persianLetters = "اآبپتثجچحخدذرزژسشصضطظعغفقکگلمنوهیئ۰۱۲۳۴۵۶۷۸۹،؟"
+
+    /// The first of `names` (PostScript names) that's on this iPad and has
+    /// every Persian letter.
+    static func scriptFont(named names: [String]) -> ScriptFont? {
+        let units = Array(persianLetters.utf16)
+        for name in names {
+            let font = CTFontCreateWithName(name as CFString, fontSize, nil)
+            guard (CTFontCopyPostScriptName(font) as String) == name else { continue }
+            var glyphs = [CGGlyph](repeating: 0, count: units.count)
+            guard CTFontGetGlyphsForCharacters(font, units, &glyphs, units.count), !glyphs.contains(0) else { continue }
+            guard let alef = glyph(for: "ا", in: font), let outline = CTFontCreatePathForGlyph(font, alef, nil) else { continue }
+            let top = outline.boundingBoxOfPath.maxY
+            guard top > fontSize * 0.3, top < fontSize * 1.5 else { continue }
+            return ScriptFont(name: name, unit: top)
+        }
+        return nil
+    }
+
+    /// Traces a whole word, shaped the way the font writes it (letters
+    /// joined, right to left, brackets mirrored), into pen strokes written
+    /// from right to left. Nil when it has no ink or is too long to trace.
+    static func traceWord(_ word: String, in font: ScriptFont) -> Letter? {
+        let ctFont = CTFontCreateWithName(font.name as CFString, fontSize, nil)
+        let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: word, attributes: [fontKey: ctFont]))
+        let scale = capPixels / font.unit
+        let outline = CGMutablePath()
+        for run in (CTLineGetGlyphRuns(line) as? [CTRun]) ?? [] {
+            let count = CTRunGetGlyphCount(run)
+            guard count > 0 else { continue }
+            // A character the font lacks comes from a stand-in font.
+            let attributes = CTRunGetAttributes(run) as NSDictionary
+            let runFont: CTFont = attributes[kCTFontAttributeName as String].map { $0 as! CTFont } ?? ctFont
+            var glyphs = [CGGlyph](repeating: 0, count: count)
+            var positions = [CGPoint](repeating: .zero, count: count)
+            CTRunGetGlyphs(run, CFRange(location: 0, length: count), &glyphs)
+            CTRunGetPositions(run, CFRange(location: 0, length: count), &positions)
+            for (glyph, position) in zip(glyphs, positions) {
+                var transform = CGAffineTransform(scaleX: scale, y: scale).translatedBy(x: position.x, y: position.y)
+                if let path = CTFontCreatePathForGlyph(runFont, glyph, &transform) { outline.addPath(path) }
+            }
+        }
+        guard !outline.isEmpty else { return nil }
+        let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        return trace(outline, advance: width / font.unit, maxStrokes: 24 + word.count * 6, maxSize: 40, rightToLeft: true)
     }
 
     /// The font's glyph for one character, or nil if it doesn't have one.
@@ -125,10 +196,11 @@ nonisolated enum PalGlyphTracer {
         let originY: Int
         let ink: [UInt8]
 
-        init?(_ outline: CGPath) {
+        /// `maxSide`: the most pixels it may be across or down.
+        init?(_ outline: CGPath, maxSide: CGFloat) {
             let box = outline.boundingBoxOfPath
             guard !box.isNull, box.width > 0, box.height > 0,
-                  box.width < PalGlyphTracer.capPixels * 4, box.height < PalGlyphTracer.capPixels * 4 else { return nil }
+                  box.width < maxSide, box.height < maxSide else { return nil }
             let margin = 4
             let left = Int(box.minX.rounded(.down)) - margin
             let bottom = Int(box.minY.rounded(.down)) - margin
@@ -558,8 +630,9 @@ nonisolated enum PalGlyphTracer {
 
     /// Turns a stroke the way it's usually written: a loop starts near its
     /// top right and goes counterclockwise, like an o; a line starts at its
-    /// top, or at its left when it's flat. (Capital-letter heights, y up.)
-    private static func written(_ stroke: [CGPoint]) -> [CGPoint] {
+    /// top, or at its left when it's flat (its right, written right to
+    /// left). (Capital-letter heights, y up.)
+    private static func written(_ stroke: [CGPoint], rightToLeft: Bool) -> [CGPoint] {
         guard stroke.count > 1, let first = stroke.first, let last = stroke.last else { return stroke }
         if stroke.count > 3 && hypot(last.x - first.x, last.y - first.y) < 0.02 {
             var ring = Array(stroke.dropLast())
@@ -575,17 +648,19 @@ nonisolated enum PalGlyphTracer {
             ring.append(ring[0])
             return ring
         }
-        func lead(_ point: CGPoint) -> CGFloat { point.y - 0.6 * point.x }
+        func lead(_ point: CGPoint) -> CGFloat { point.y + (rightToLeft ? 0.6 : -0.6) * point.x }
         return lead(first) >= lead(last) ? stroke : Array(stroke.reversed())
     }
 
     /// Puts strokes in about the order they're written: left to right, with
     /// flat bars (as on t and f) after the strokes they cross, and dots last.
-    private static func writingOrder(_ strokes: [[CGPoint]]) -> [[CGPoint]] {
+    /// Right to left, it's the same from the right.
+    private static func writingOrder(_ strokes: [[CGPoint]], rightToLeft: Bool) -> [[CGPoint]] {
         func rank(_ stroke: [CGPoint]) -> CGFloat {
             let xs = stroke.map(\.x), ys = stroke.map(\.y)
-            let left = xs.min() ?? 0
-            let wide = (xs.max() ?? 0) - left
+            // How far in from where the writing starts.
+            let left = rightToLeft ? -(xs.max() ?? 0) : (xs.min() ?? 0)
+            let wide = (xs.max() ?? 0) - (xs.min() ?? 0)
             let tall = (ys.max() ?? 0) - (ys.min() ?? 0)
             if max(wide, tall) < 0.08 { return left + 100 }
             if tall < wide * 0.3 { return left + 0.3 }

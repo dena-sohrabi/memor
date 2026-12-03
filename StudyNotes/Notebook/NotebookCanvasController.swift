@@ -1253,7 +1253,10 @@ extension NotebookCanvasController: PalPage {
         return textBoxes.insertBox(at: spot, width: style.width, text: text, font: style.font, color: color ?? style.color)
     }
 
-    func palWrite(_ text: String, at origin: CGPoint?, letterHeight: CGFloat?, bold: Bool, color: UIColor?, in place: PalPlace) -> (result: String, isError: Bool) {
+    func palWrite(_ text: String, at origin: CGPoint?, anchor: PalWriteAnchor?, letterHeight: CGFloat?, bold: Bool, color: UIColor?, in place: PalPlace) -> (result: String, isError: Bool) {
+        if anchor != nil {
+            return ("after_line, above_text and below_text work on PDF pages. On a notebook page, give x and y, or leave them null for a free spot.", true)
+        }
         let visible = visibleArea
         // Without handwriting to match, a size that reads well on screen.
         let style = PalInkReading.style(of: canvasView.drawing, fallbackHeight: 20 / max(canvasView.zoomScale, 0.05))
@@ -1270,7 +1273,7 @@ extension NotebookCanvasController: PalPage {
             origin: spot,
             letterHeight: height,
             maxWidth: maxWidth,
-            color: color ?? style.color,
+            color: PalInkReading.readable(color ?? style.color),
             penWidth: PalInkReading.penWidth(style, letterHeight: height, bold: bold),
             seed: UInt64.random(in: 1...UInt64.max)
         )

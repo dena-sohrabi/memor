@@ -301,11 +301,36 @@ enum PalInkReading {
 
     /// How thick her pen is for writing `letterHeight` tall: as thick as
     /// theirs, for its size, but never so thin it's hard to read (a fine
-    /// pen would make hers spidery). Bold is about half as thick again.
+    /// pen makes hers spidery and faint, like pencil next to the book's
+    /// print). Bold is about half as thick again.
     static func penWidth(_ style: Style, letterHeight: CGFloat, bold: Bool) -> CGFloat {
-        let matched = max(style.penWidth * letterHeight / max(style.letterHeight, 1), letterHeight * 0.085)
+        let matched = max(style.penWidth * letterHeight / max(style.letterHeight, 1), letterHeight * 0.115)
         guard bold else { return matched }
         return min(max(matched * 1.6, letterHeight * 0.14), letterHeight * 0.22)
+    }
+
+    /// The lightest her ink may be (see `lightness`): about as light as a
+    /// clear mid blue, still easy to read on white paper.
+    private static let readableLightness: CGFloat = 0.42
+
+    /// Her ink, dark enough to read on white paper. A pale pen (like a
+    /// light sky blue) keeps its hue but gets deeper and richer; a pale
+    /// gray becomes a dark one. Darker colors stay as they are.
+    static func readable(_ color: UIColor) -> UIColor {
+        guard lightness(of: color) > readableLightness else { return color }
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        guard color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else {
+            return UIColor(white: 0.2, alpha: 1)
+        }
+        guard saturation > 0.12 else { return UIColor(white: 0.2, alpha: 1) }
+        let richer = min(max(saturation, 0.7), 1)
+        var level = brightness
+        var deeper = UIColor(hue: hue, saturation: richer, brightness: level, alpha: 1)
+        while lightness(of: deeper) > readableLightness, level > 0.25 {
+            level -= 0.03
+            deeper = UIColor(hue: hue, saturation: richer, brightness: level, alpha: 1)
+        }
+        return deeper
     }
 
     private static func colorKey(_ color: UIColor) -> String {

@@ -25,8 +25,11 @@ nonisolated enum PalInk {
 
     // MARK: Handwriting
 
-    /// Line spacing, in capital-letter heights.
-    private static let lineSpacing: CGFloat = 1.55
+    /// Line spacing, in capital-letter heights. Persian reaches further
+    /// below the line (ی, ن, ر…), so its lines sit further apart.
+    private static func lineSpacing(for text: String) -> CGFloat {
+        text.contains(where: isArabicScript) ? 1.75 : 1.55
+    }
     /// The space between two drawn letters, in capital-letter heights.
     /// (Letters traced from the font keep the font's own spacing.)
     private static let letterGap: CGFloat = 0.16
@@ -35,7 +38,8 @@ nonisolated enum PalInk {
     private static let slant: CGFloat = 0.105
 
     /// Writes `text` by hand, with the top-left of its ink at `origin` (page points, y grows down): the first line's baseline sits as far below `origin` as its tallest letter reaches.
-    /// `letterHeight` is the height of a capital letter (x-height ≈ 0.6 of it). Lines wrap at word boundaries within `maxWidth` (nil = no wrapping); "\n" starts a new line. Line spacing ≈ 1.55 × letterHeight.
+    /// `letterHeight` is the height of a capital letter (x-height ≈ 0.6 of it; a Persian alef is as tall as a capital). Lines wrap at word boundaries within `maxWidth` (nil = no wrapping); "\n" starts a new line. Line spacing ≈ 1.55 × letterHeight (1.75 with Persian).
+    /// Persian is written right to left with its letters joined: a paragraph that starts in Persian starts on the right, and its lines line up on the right edge of the writing.
     /// The letters are traced from a handwriting font when the iPad has one, with drawn letters for anything it lacks; `penWidth` is kept near the font's own line for the size. `seed` makes the natural wobble repeatable.
     static func handwriting(_ text: String, origin: CGPoint, letterHeight: CGFloat, maxWidth: CGFloat?, color: UIColor, penWidth: CGFloat, seed: UInt64 = 1) -> Writing {
         let empty = Writing(strokes: [], bounds: CGRect(origin: origin, size: .zero))
@@ -50,7 +54,7 @@ nonisolated enum PalInk {
         let step = min(max(penWidth * 0.5 / letterHeight, 0.012), 0.05)
 
         for (row, line) in arranged.lines.enumerated() {
-            let baseline = origin.y + (arranged.top + CGFloat(row) * lineSpacing) * letterHeight
+            let baseline = origin.y + (arranged.top + CGFloat(row) * arranged.spacing) * letterHeight
             // The line drifts gently up and down, like writing without ruled lines.
             let drift = Wave(&random, amplitude: 0.02 * letterHeight, wavelength: 7 * letterHeight)
             for letter in line.letters {
@@ -150,12 +154,32 @@ nonisolated enum PalInk {
         /// Where the line's ink lies (before `offset`), or nil while it has none.
         var ink: Extent?
 
+        /// It's written right to left (its first word on the right).
+        var rightToLeft = false
+
         mutating func add(_ glyph: Glyph) {
-            letters.append(Placed(glyph: glyph, x: cursor))
-            if let box = glyph.ink?.shifted(by: cursor) {
+            place(glyph, at: cursor)
+            cursor += glyph.advance
+        }
+
+        mutating func place(_ glyph: Glyph, at x: CGFloat) {
+            letters.append(Placed(glyph: glyph, x: x))
+            if let box = glyph.ink?.shifted(by: x) {
                 ink = ink?.union(box) ?? box
             }
-            cursor += glyph.advance
+        }
+
+        /// The same line written right to left: the first word goes on the
+        /// right, the next to its left, and so on. (Each word is one piece
+        /// there, so its letters keep their order.)
+        func mirrored() -> TextLine {
+            var line = TextLine()
+            line.rightToLeft = true
+            for placed in letters {
+                line.place(placed.glyph, at: cursor - placed.x - placed.glyph.advance)
+            }
+            line.cursor = cursor
+            return line
         }
     }
 
@@ -166,14 +190,19 @@ nonisolated enum PalInk {
         /// From the top of the ink down to the first line's baseline.
         var top: CGFloat
         var size: CGSize
+        /// From one baseline to the next.
+        var spacing: CGFloat
     }
 
     /// Lays the text out (see `layout`) and works out where its ink lies,
     /// so `handwriting` and `measure` agree.
     private static func arrange(_ text: String, maxWidth: CGFloat) -> Arrangement {
         var lines = layout(text, maxWidth: maxWidth)
+        let spacing = lineSpacing(for: text)
         for index in lines.indices {
-            if let first = lines[index].letters.first, let ink = first.glyph.ink {
+            if lines[index].rightToLeft {
+                lines[index].offset = -(lines[index].ink?.minX ?? 0)
+            } else if let first = lines[index].letters.first, let ink = first.glyph.ink {
                 lines[index].offset = -ink.minX
             }
         }
@@ -182,11 +211,15 @@ nonisolated enum PalInk {
         var width: CGFloat = 0
         var height = top
         for (row, line) in lines.enumerated() {
-            let baseline = top + CGFloat(row) * lineSpacing
+            let baseline = top + CGFloat(row) * spacing
             height = max(height, baseline - min(line.ink?.minY ?? 0, 0))
             if let ink = line.ink { width = max(width, ink.maxX + line.offset) }
         }
-        return Arrangement(lines: lines, top: top, size: CGSize(width: width, height: max(height, 0)))
+        // Right-to-left lines end at the right edge of the writing.
+        for index in lines.indices where lines[index].rightToLeft {
+            if let ink = lines[index].ink { lines[index].offset = width - ink.maxX }
+        }
+        return Arrangement(lines: lines, top: top, size: CGSize(width: width, height: max(height, 0)), spacing: spacing)
     }
 
     /// How far some letters reach: from where the first starts to the end
@@ -199,35 +232,41 @@ nonisolated enum PalInk {
 
     /// Splits the text into lines, wrapping between words (and inside a word
     /// only when it's too long for a line by itself). Widths are in
-    /// capital-letter heights.
+    /// capital-letter heights. A paragraph that starts in Persian is
+    /// written right to left.
     private static func layout(_ text: String, maxWidth: CGFloat) -> [TextLine] {
         var lines: [TextLine] = []
         let space = wordSpace
         for paragraph in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let rightToLeft = isRightToLeft(paragraph)
             var line = TextLine()
-            var word: [Glyph] = []
+            var wordText = ""
             var spaces: [Glyph] = []
             var startOfParagraph = true
 
+            func finishLine() {
+                lines.append(rightToLeft ? line.mirrored() : line)
+                line = TextLine()
+            }
+
             func placeWord() {
-                guard !word.isEmpty else { return }
+                guard !wordText.isEmpty else { return }
+                let word = glyphs(forWord: wordText, rightToLeft: rightToLeft)
+                wordText = ""
                 // Spaces at the start of a paragraph indent it; at a wrap they're dropped.
                 let keepSpaces = !line.letters.isEmpty || startOfParagraph
                 let spaceWidth = keepSpaces ? spaces.reduce(0) { $0 + $1.advance } : 0
                 if !line.letters.isEmpty && line.cursor + spaceWidth + reach(of: word) > maxWidth {
-                    lines.append(line)
-                    line = TextLine()
+                    finishLine()
                 } else if keepSpaces {
                     for glyph in spaces { line.add(glyph) }
                 }
                 for glyph in word {
                     if !line.letters.isEmpty && line.cursor + reach(of: [glyph]) > maxWidth {
-                        lines.append(line)
-                        line = TextLine()
+                        finishLine()
                     }
                     line.add(glyph)
                 }
-                word.removeAll(keepingCapacity: true)
                 spaces.removeAll(keepingCapacity: true)
                 startOfParagraph = false
             }
@@ -240,13 +279,101 @@ nonisolated enum PalInk {
                     placeWord()
                     spaces.append(space)
                 } else {
-                    word += glyphs(for: character)
+                    wordText.append(character)
                 }
             }
             placeWord()
-            lines.append(line)
+            finishLine()
         }
         return lines
+    }
+
+    // MARK: Persian
+
+    /// Whether a character is Persian (or other Arabic-script) writing:
+    /// letters, Persian digits and marks like ، and ؟.
+    static func isArabicScript(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x0600...0x06FF, 0x0750...0x077F, 0x08A0...0x08FF, 0xFB50...0xFDFF, 0xFE70...0xFEFF: true
+            default: false
+            }
+        }
+    }
+
+    /// Whether some writing reads right to left: its first letter is Persian.
+    static func isRightToLeft<S: Sequence>(_ text: S) -> Bool where S.Element == Character {
+        for character in text where character.isLetter || isArabicScript(character) {
+            return isArabicScript(character)
+        }
+        return false
+    }
+
+    /// The shapes for one word. Persian is traced a whole word (or a whole
+    /// Persian part of a word) at a time, so its letters join; the rest
+    /// letter by letter. Right to left, the word becomes one piece, so it
+    /// can be placed from the right without turning its letters round.
+    private static func glyphs(forWord word: String, rightToLeft: Bool) -> [Glyph] {
+        guard word.contains(where: isArabicScript) else {
+            let letters = word.flatMap { glyphs(for: $0) }
+            return rightToLeft ? [joined(letters)] : letters
+        }
+        // Persian with only digits and punctuation around it: the font
+        // shapes it all, with brackets the right way round.
+        if !word.contains(where: { $0.isLetter && !isArabicScript($0) }), let whole = tracedWord(word) {
+            return [whole]
+        }
+        // Persian and English letters in one word: each part its own way,
+        // in the order they're read.
+        var parts: [(persian: Bool, text: String)] = []
+        for character in word {
+            let persian = isArabicScript(character)
+            if let last = parts.last, last.persian == persian {
+                parts[parts.count - 1].text.append(character)
+            } else {
+                parts.append((persian, String(character)))
+            }
+        }
+        if rightToLeft { parts.reverse() }
+        let letters = parts.flatMap { part -> [Glyph] in
+            guard part.persian else { return part.text.flatMap { glyphs(for: $0) } }
+            return tracedWord(part.text).map { [$0] } ?? part.text.map { _ in gap }
+        }
+        return rightToLeft ? [joined(letters)] : letters
+    }
+
+    /// Letters made into one piece, with each one's lean written into its strokes.
+    private static func joined(_ letters: [Glyph]) -> Glyph {
+        guard letters.count > 1 else { return letters.first ?? gap }
+        var strokes: [[CGPoint]] = []
+        var x: CGFloat = 0
+        for letter in letters {
+            for stroke in letter.strokes {
+                strokes.append(stroke.map { CGPoint(x: x + $0.x + $0.y * letter.slant, y: $0.y) })
+            }
+            x += letter.advance
+        }
+        return Glyph(advance: x, slant: 0, strokes: strokes)
+    }
+
+    /// The Persian font words are traced from: Geeza Pro (clear, even
+    /// naskh, close to neat handwriting once traced to a single pen line),
+    /// or else Damascus or Noto Nastaliq Urdu. All come with iPadOS.
+    private static let persianFont = PalGlyphTracer.scriptFont(named: ["GeezaPro", "DamascusMedium", "Damascus", "NotoNastaliqUrdu"])
+
+    /// Words already traced, shared by every writer (nil: it didn't trace).
+    private static let tracedWords = OSAllocatedUnfairLock<[String: Glyph?]>(initialState: [:])
+
+    /// A Persian word traced whole, the first time it's needed. Nil when
+    /// there's no Persian font or it didn't trace.
+    private static func tracedWord(_ word: String) -> Glyph? {
+        guard let persianFont else { return nil }
+        if let known = tracedWords.withLock({ $0[word] }) { return known }
+        let glyph = PalGlyphTracer.traceWord(word, in: persianFont).map { traced in
+            Glyph(advance: traced.advance, slant: 0, strokes: traced.strokes)
+        }
+        tracedWords.withLock { $0[word] = .some(glyph) }
+        return glyph
     }
 
     /// The letter shapes for one character: a small raised or lowered copy

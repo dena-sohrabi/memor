@@ -104,9 +104,10 @@ protocol PalPage: AnyObject {
     /// `place.near` (or in view). `width` in page points, keeping its shape;
     /// nil for the usual size. Returns its id and where it went.
     func palAddImage(_ image: PreparedImage, at origin: CGPoint?, width: CGFloat?, in place: PalPlace) -> (id: UUID, frame: CGRect)?
-    /// Writes by hand, in bolder ink when `bold`. Returns what happened,
+    /// Writes by hand, in bolder ink when `bold`: at `origin`, tucked in
+    /// at `anchor` (PDF pages), or in free space. Returns what happened,
     /// for her.
-    func palWrite(_ text: String, at origin: CGPoint?, letterHeight: CGFloat?, bold: Bool, color: UIColor?, in place: PalPlace) -> (result: String, isError: Bool)
+    func palWrite(_ text: String, at origin: CGPoint?, anchor: PalWriteAnchor?, letterHeight: CGFloat?, bold: Bool, color: UIColor?, in place: PalPlace) -> (result: String, isError: Bool)
     /// Draws a mark (a circle, underline, arrow…) on the page.
     func palMark(_ mark: PalInk.Mark, around rect: CGRect, to: CGPoint?, color: UIColor?, in place: PalPlace) -> String?
     /// Sketches by hand in a box of `size`, with its top-left at `origin`
@@ -330,4 +331,16 @@ final class PalWorkspace {
         activeWindow = pick
         changes += 1
     }
+}
+
+/// Where her handwriting is tucked into a book's own text, the way a tutor
+/// writes in a textbook: in the gap under one of its lines, or a word or
+/// two just above or below some of its words.
+enum PalWriteAnchor: Sendable {
+    /// Under a line of the PDF's text, by its id from `get_page_items` ("t12").
+    case afterLine(String)
+    /// Just above these words of the PDF's text, centered over them.
+    case above(String)
+    /// Just below these words of the PDF's text, centered under them.
+    case below(String)
 }

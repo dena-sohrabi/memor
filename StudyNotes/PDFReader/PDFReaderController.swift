@@ -836,13 +836,176 @@ extension PDFReaderController: PalPage {
     /// The lines of the PDF's own text on a page, in page points from the
     /// top-left, so nothing she adds covers them.
     private func textLines(on index: Int) -> [CGRect] {
-        guard let page = document.page(at: index) else { return [] }
+        textLineItems(on: index).map(\.rect)
+    }
+
+    /// The lines of the PDF's own text on a page, in page points, with ids
+    /// t1, t2… in the order the PDF keeps them.
+    private func textLineItems(on index: Int) -> [(id: String, rect: CGRect, text: String)] {
+        guard let page = document.page(at: index), let all = page.selection(for: page.bounds(for: .cropBox)) else { return [] }
+        return all.selectionsByLine()
+            .map { (rect: pageRect($0.bounds(for: page), on: page), text: $0.string ?? "") }
+            .filter { $0.rect.width > 0 && $0.rect.height > 0 }
+            .enumerated()
+            .map { (id: "t\($0.offset + 1)", rect: $0.element.rect, text: $0.element.text) }
+    }
+
+    /// A rect in PDF coordinates (y up, from the crop box's corner) as page
+    /// points from the page's top-left, y down.
+    private func pageRect(_ rect: CGRect, on page: PDFPage) -> CGRect {
         let box = page.bounds(for: .cropBox)
-        guard let all = page.selection(for: box) else { return [] }
-        return all.selectionsByLine().map { line in
-            let rect = line.bounds(for: page)
-            return CGRect(x: rect.minX - box.minX, y: box.maxY - rect.maxY, width: rect.width, height: rect.height)
+        return CGRect(x: rect.minX - box.minX, y: box.maxY - rect.maxY, width: rect.width, height: rect.height)
+    }
+
+    /// How big the book's own letters are on a page, as a capital-letter
+    /// height (about 0.58 of a line of its text). Nil when it has no text.
+    private func bodyLetterHeight(on index: Int) -> CGFloat? {
+        let heights = textLines(on: index).map(\.height).filter { $0 > 3 && $0 < 80 }.sorted()
+        guard !heights.isEmpty else { return nil }
+        return heights[heights.count / 2] * 0.58
+    }
+
+    /// Where some of the PDF's own text is on a page, in page points: the
+    /// first place it's found. `exact` is false when only its line was
+    /// found and where it sits on the line is worked out from where it
+    /// comes in the line's text (Persian PDFs often keep their letters in
+    /// forms that typed text doesn't match until it's normalized).
+    private func findText(_ words: String, on index: Int) -> (rect: CGRect, exact: Bool)? {
+        guard let page = document.page(at: index) else { return nil }
+        let query = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return nil }
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+        if let content = page.string {
+            let range = (content as NSString).range(of: query, options: options)
+            if range.location != NSNotFound, let selection = page.selection(for: range) {
+                let rect = pageRect(selection.bounds(for: page), on: page)
+                if rect.width > 0, rect.height > 0 { return (rect, true) }
+            }
         }
+        let wanted = searchable(query)
+        guard !wanted.isEmpty else { return nil }
+        for line in textLineItems(on: index) {
+            let text = searchable(line.text)
+            // Some PDFs keep Persian lines back to front.
+            guard let found = text.range(of: wanted, options: options) ?? text.range(of: String(wanted.reversed()), options: options) else { continue }
+            let total = CGFloat(max(text.count, 1))
+            let start = CGFloat(text.distance(from: text.startIndex, to: found.lowerBound)) / total
+            let end = CGFloat(text.distance(from: text.startIndex, to: found.upperBound)) / total
+            let rect = line.rect
+            let minX = PalInk.isRightToLeft(line.text) ? rect.maxX - end * rect.width : rect.minX + start * rect.width
+            return (CGRect(x: minX, y: rect.minY, width: max((end - start) * rect.width, 4), height: rect.height), false)
+        }
+        return nil
+    }
+
+    /// Text made easy to match: letters in their plain forms (not the
+    /// joined forms some PDFs keep), Persian ی and ک for the Arabic ones,
+    /// and no spaces or half-spaces.
+    private func searchable(_ text: String) -> String {
+        text.precomposedStringWithCompatibilityMapping
+            .replacingOccurrences(of: "ي", with: "ی")
+            .replacingOccurrences(of: "ى", with: "ی")
+            .replacingOccurrences(of: "ك", with: "ک")
+            .filter { !$0.isWhitespace && $0 != "\u{200C}" }
+    }
+
+    /// The nearest line of the PDF's text below `rect` that runs under it.
+    private func lineBelow(_ rect: CGRect, in lines: [(id: String, rect: CGRect, text: String)]) -> CGRect? {
+        lines.map(\.rect)
+            .filter { $0.minY > rect.midY && min($0.maxX, rect.maxX) - max($0.minX, rect.minX) > 0 }
+            .min { $0.minY < $1.minY }
+    }
+
+    /// The nearest line of the PDF's text above `rect` that runs over it.
+    private func lineAbove(_ rect: CGRect, in lines: [(id: String, rect: CGRect, text: String)]) -> CGRect? {
+        lines.map(\.rect)
+            .filter { $0.maxY < rect.midY && min($0.maxX, rect.maxX) - max($0.minX, rect.minX) > 0 }
+            .max { $0.maxY < $1.maxY }
+    }
+
+    /// Writing tucked into the book's text: where it goes, how big, and
+    /// where that is in words, for her.
+    private struct Tucked {
+        let origin: CGPoint
+        let letterHeight: CGFloat
+        let note: String
+    }
+
+    /// Fits writing into the gap between two lines of the book, the way a
+    /// tutor writes between a textbook's lines: as big as `wanted`, shrunk
+    /// to fit the gap's height and the text's width on as many lines as
+    /// it has "\n"s. Under a line it lines up with the text (on the right
+    /// for Persian); above or below some words it's centered on them. A
+    /// line's box runs from its tallest letter to its lowest tail, so the
+    /// writing may reach a little into the boxes on either side.
+    private func tuckIn(_ text: String, at anchor: PalWriteAnchor, on index: Int, wanted: CGFloat) -> (tucked: Tucked?, problem: String?) {
+        let lines = textLineItems(on: index)
+        let page = pageSize(index)
+        let overlap: CGFloat = 0.15
+        // Its size with capital letters 1 point tall.
+        let unit = PalInk.measure(text, letterHeight: 1, maxWidth: nil)
+        guard unit.width > 0, unit.height > 0 else { return (nil, "There was nothing to write.") }
+
+        let top: CGFloat, bottom: CGFloat
+        let span: ClosedRange<CGFloat>
+        let center: CGFloat?
+        let placeName: String
+        switch anchor {
+        case .afterLine(let id):
+            guard let line = lines.first(where: { $0.id.caseInsensitiveCompare(id.trimmingCharacters(in: .whitespaces)) == .orderedSame }) else {
+                return (nil, "There's no text line \(id) on page \(index + 1). get_page_items lists its lines as text_lines (t1, t2…).")
+            }
+            let next = lineBelow(line.rect, in: lines)
+            top = line.rect.maxY - line.rect.height * overlap
+            bottom = next.map { $0.minY + $0.height * overlap } ?? line.rect.maxY + line.rect.height * 1.1
+            span = min(line.rect.minX, next?.minX ?? .infinity)...max(line.rect.maxX, next?.maxX ?? -.infinity)
+            center = nil
+            placeName = "under line \(line.id)"
+        case .above(let words), .below(let words):
+            guard let found = findText(words, on: index) else {
+                return (nil, "Couldn't find “\(words)” in the text of page \(index + 1). Give a word or two exactly as the page has them, or use after_line, or x and y.")
+            }
+            let rect = found.rect
+            let isAbove = anchorIsAbove(anchor)
+            if isAbove {
+                let previous = lineAbove(rect, in: lines)
+                top = previous.map { $0.maxY - $0.height * overlap } ?? rect.minY - rect.height * 1.1
+                bottom = rect.minY + rect.height * overlap
+            } else {
+                let next = lineBelow(rect, in: lines)
+                top = rect.maxY - rect.height * overlap
+                bottom = next.map { $0.minY + $0.height * overlap } ?? rect.maxY + rect.height * 1.1
+            }
+            // It may be wider than the words, but stays over their line.
+            let line = lines.first { $0.rect.intersects(rect) }?.rect ?? rect
+            let lowest = max(min(line.minX, rect.minX), 4)
+            span = lowest...max(min(max(line.maxX, rect.maxX), page.width - 4), lowest + 1)
+            center = rect.midX
+            placeName = (found.exact ? "" : "about ") + (isAbove ? "above" : "below") + " “\(words)”"
+        }
+
+        let room = bottom - top
+        let width = span.upperBound - span.lowerBound
+        let fitted = min(wanted, room / unit.height, width / unit.width)
+        guard room > 0, width > 0, fitted >= max(wanted * 0.45, 4) else {
+            let most = max(min(room / unit.height, width / unit.width), 0)
+            return (nil, "That's too big to fit \(placeName): there's room only for letters \(String(format: "%.1f", Double(most))) points tall. Shorten it, split it over two gaps, or write it in the margin with x and y.")
+        }
+        let size = CGSize(width: unit.width * fitted, height: unit.height * fitted)
+        var x: CGFloat
+        if let center {
+            x = center - size.width / 2
+        } else {
+            x = PalInk.isRightToLeft(text) ? span.upperBound - size.width : span.lowerBound
+        }
+        x = min(max(x, span.lowerBound), span.upperBound - size.width)
+        let origin = CGPoint(x: x, y: top + (room - size.height) / 2)
+        return (Tucked(origin: origin, letterHeight: fitted, note: placeName), nil)
+    }
+
+    private func anchorIsAbove(_ anchor: PalWriteAnchor) -> Bool {
+        if case .above = anchor { return true }
+        return false
     }
 
     func palStartCircling() { setCircling(true) }
@@ -878,7 +1041,10 @@ extension PDFReaderController: PalPage {
             "items": notes,
             "handwriting": words,
             "highlights": highlights,
-            "note": "Items are the student's typed notes. Handwriting is listed word by word with ids for erase_handwriting and move_handwriting; use look_at with label_handwriting to see which is which. The PDF's own text can't be changed, and pictures can't be added to a PDF.",
+            "text_lines": textLineItems(on: index).map { line -> [String: Any] in
+                ["id": line.id, "x": line.rect.minX.rounded(), "y": line.rect.minY.rounded(), "width": line.rect.width.rounded(), "height": line.rect.height.rounded(), "text": String(line.text.prefix(70))]
+            },
+            "note": "Items are the student's typed notes. Handwriting is listed word by word with ids for erase_handwriting and move_handwriting; use look_at with label_handwriting to see which is which. text_lines are the PDF's own lines of text, with ids for write_by_hand's after_line (their text may come out back to front or in odd letter forms; go by where they are, and look_at when unsure). The PDF's own text can't be changed, and pictures can't be added to a PDF.",
         ]
         return PalJSON.string(description)
     }
@@ -930,31 +1096,44 @@ extension PDFReaderController: PalPage {
 
     func palAddImage(_ image: PreparedImage, at origin: CGPoint?, width: CGFloat?, in place: PalPlace) -> (id: UUID, frame: CGRect)? { nil }
 
-    func palWrite(_ text: String, at origin: CGPoint?, letterHeight: CGFloat?, bold: Bool, color: UIColor?, in place: PalPlace) -> (result: String, isError: Bool) {
+    func palWrite(_ text: String, at origin: CGPoint?, anchor: PalWriteAnchor?, letterHeight: CGFloat?, bold: Bool, color: UIColor?, in place: PalPlace) -> (result: String, isError: Bool) {
         let index = pageIndex(place.pageIndex)
         guard let overlay = overlays[index] else {
             return ("Page \(index + 1) isn't on screen. Ask them to go to it, or write on the page they're on.", true)
         }
         let page = pageSize(index)
-        // Without handwriting to match, a size that suits the page.
-        let style = PalInkReading.style(of: overlay.canvasView.drawing, fallbackHeight: max(page.height / 80, 7))
-        let height = min(max(letterHeight ?? style.letterHeight, 5), 80)
-        let maxWidth = max(min(page.width * 0.4, height * 40), height * 8)
-        let size = PalInk.measure(text, letterHeight: height, maxWidth: maxWidth)
-        let spot = origin ?? freeSpot(for: CGSize(width: size.width + 6, height: size.height + 6), on: index, near: place.near)
+        // Without handwriting to match, as big as the book's own letters.
+        let style = PalInkReading.style(of: overlay.canvasView.drawing, fallbackHeight: bodyLetterHeight(on: index) ?? max(page.height / 80, 7))
+        var height = min(max(letterHeight ?? style.letterHeight, 5), 80)
+        let spot: CGPoint
+        let maxWidth: CGFloat?
+        var placeName = ""
+        if let anchor {
+            let fit = tuckIn(text, at: anchor, on: index, wanted: height)
+            guard let tucked = fit.tucked else { return (fit.problem ?? "Couldn't fit it there.", true) }
+            spot = tucked.origin
+            height = tucked.letterHeight
+            maxWidth = nil
+            placeName = " \(tucked.note)"
+        } else {
+            let width = max(min(page.width * 0.4, height * 40), height * 8)
+            let size = PalInk.measure(text, letterHeight: height, maxWidth: width)
+            spot = origin ?? freeSpot(for: CGSize(width: size.width + 6, height: size.height + 6), on: index, near: place.near)
+            maxWidth = width
+        }
         let writing = PalInk.handwriting(
             text,
             origin: spot,
             letterHeight: height,
             maxWidth: maxWidth,
-            color: color ?? style.color,
+            color: PalInkReading.readable(color ?? style.color),
             penWidth: PalInkReading.penWidth(style, letterHeight: height, bold: bold),
             seed: UInt64.random(in: 1...UInt64.max)
         )
         guard !writing.strokes.isEmpty else { return ("There was nothing to write.", true) }
         PalInkEditing.add(writing.strokes, to: overlay.canvasView, actionName: "Writing")
         let box = writing.bounds
-        return ("Wrote it by hand on page \(index + 1) at x \(Int(box.minX)), y \(Int(box.minY)), width \(Int(box.width)), height \(Int(box.height)).", false)
+        return ("Wrote it by hand on page \(index + 1)\(placeName) at x \(Int(box.minX)), y \(Int(box.minY)), width \(Int(box.width)), height \(Int(box.height)), with capital letters \(String(format: "%.1f", Double(height))) points tall.", false)
     }
 
     func palMark(_ mark: PalInk.Mark, around rect: CGRect, to: CGPoint?, color: UIColor?, in place: PalPlace) -> String? {
