@@ -473,6 +473,13 @@ final class PalBrain {
             if PalMemoryStore.isOn, let item = PalMemoryStore.shared.item(page.palItemID), !item.notes.isEmpty {
                 notes.append("What you remember about “\(page.palItemTitle)”:\n" + item.notes.map { "- \($0.text)" }.joined(separator: "\n"))
             }
+            if PalMemoryStore.isOn {
+                let store = PalMemoryStore.shared
+                let topics = store.topics(in: page.palItemID).filter { $0.level != .strong }.prefix(10)
+                if !topics.isEmpty {
+                    notes.append("Topics in “\(page.palItemTitle)” they're still working on:\n" + store.describe(Array(topics), withEvidence: false))
+                }
+            }
             if !notes.isEmpty { parts.append(.text(notes.joined(separator: "\n\n"))) }
         }
 

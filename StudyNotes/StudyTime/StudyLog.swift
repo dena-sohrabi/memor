@@ -23,6 +23,10 @@ final class StudyLog {
     var beats: Data = Data()
     /// `[StudyItem]` as JSON; a beat names one by its index.
     var items: Data = Data()
+    /// `StudyPageBeat`s, eight bytes each: which page of a notebook or PDF
+    /// you were on, for the study pal (see `PalStudyTrail`). Items are the
+    /// same list as `beats` use.
+    var pageBeats: Data = Data()
     var updatedAt: Date = Date.now
 
     init(day: String, dayStart: Date, device: String) {
@@ -32,6 +36,7 @@ final class StudyLog {
     }
 
     var decodedBeats: [StudyBeat] { StudyBeat.decode(beats) }
+    var decodedPageBeats: [StudyPageBeat] { StudyPageBeat.decode(pageBeats) }
     var decodedItems: [StudyItem] { (try? JSONDecoder().decode([StudyItem].self, from: items)) ?? [] }
 }
 
@@ -63,6 +68,45 @@ struct StudyBeat: Equatable, Sendable {
                 let item = UInt16(littleEndian: raw.loadUnaligned(fromByteOffset: offset + 4, as: UInt16.self))
                 beats.append(StudyBeat(time: time, item: item))
                 offset += 6
+            }
+        }
+        return beats
+    }
+}
+
+/// A moment on one page of a notebook or PDF. These come whenever you
+/// turn to another page, and at most every 15 seconds on the same one.
+struct StudyPageBeat: Equatable, Sendable {
+    /// Seconds since 1970.
+    var time: UInt32
+    /// Index into the log's items.
+    var item: UInt16
+    /// The page, from 1: a PDF's page, or a notebook page's number.
+    var page: UInt16
+
+    var date: Date { Date(timeIntervalSince1970: TimeInterval(time)) }
+
+    static func encode(_ beats: [StudyPageBeat]) -> Data {
+        var data = Data(capacity: beats.count * 8)
+        for beat in beats {
+            withUnsafeBytes(of: beat.time.littleEndian) { data.append(contentsOf: $0) }
+            withUnsafeBytes(of: beat.item.littleEndian) { data.append(contentsOf: $0) }
+            withUnsafeBytes(of: beat.page.littleEndian) { data.append(contentsOf: $0) }
+        }
+        return data
+    }
+
+    static func decode(_ data: Data) -> [StudyPageBeat] {
+        var beats: [StudyPageBeat] = []
+        beats.reserveCapacity(data.count / 8)
+        data.withUnsafeBytes { raw in
+            var offset = 0
+            while offset + 8 <= raw.count {
+                let time = UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
+                let item = UInt16(littleEndian: raw.loadUnaligned(fromByteOffset: offset + 4, as: UInt16.self))
+                let page = UInt16(littleEndian: raw.loadUnaligned(fromByteOffset: offset + 6, as: UInt16.self))
+                beats.append(StudyPageBeat(time: time, item: item, page: page))
+                offset += 8
             }
         }
         return beats

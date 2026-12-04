@@ -9,6 +9,10 @@ import os
 ///   what's left. Part of a talk only while that notebook or PDF is open.
 /// - Your past talks: a line or two each. Never part of a talk on their
 ///   own; she looks them up (`recall`) when something calls for it.
+/// - Topics: what you study, each weak, learning or strong, with why she
+///   thinks so. She learns them from your talks, from how you study on
+///   your own (`PalStudyReflection`), and from what she sees; the ones in
+///   an open notebook or PDF are part of a talk.
 ///
 /// Kept on the iPad and in your iCloud key-value storage, so it's the same
 /// on all your iPads and comes back after a reinstall. Settings → Memory
@@ -69,14 +73,57 @@ struct PalMemory: Codable, Equatable {
         var lastStudied: Date?
     }
 
+    /// A topic they study, and how it's going for them. Nothing in Memor
+    /// knows any subject: she names topics herself, in their words.
+    struct Topic: Codable, Equatable, Identifiable {
+        enum Level: String, Codable, CaseIterable {
+            /// They struggle with it: wrong answers, the same question
+            /// again, long stays and returns to its pages.
+            case weak
+            /// Working on it, or not clear yet which way it's going.
+            case learning
+            /// They've shown they know it.
+            case strong
+
+            var title: String {
+                switch self {
+                case .weak: "Weak"
+                case .learning: "Learning"
+                case .strong: "Strong"
+                }
+            }
+        }
+
+        struct Evidence: Codable, Equatable {
+            var text: String
+            var date: Date
+        }
+
+        var id = UUID()
+        /// Short, in their language: "Meiosis", "Integration by parts".
+        var name: String
+        /// "Biology", "Calculus", or empty.
+        var subject: String
+        var level: Level
+        /// Why she thinks so, oldest first.
+        var evidence: [Evidence] = []
+        /// The notebooks and PDFs it comes up in.
+        var items: [UUID] = []
+        var firstSeen: Date
+        var updated: Date
+    }
+
     var notes: [Note] = []
     var talks: [Talk] = []
     /// By the notebook's or PDF's id.
     var items: [UUID: Item] = [:]
+    var topics: [Topic] = []
 
     static let maxNotes = 60
     static let maxTalks = 200
     static let maxItemNotes = 12
+    static let maxTopics = 150
+    static let maxEvidence = 6
 
     init() {}
 
@@ -85,6 +132,47 @@ struct PalMemory: Codable, Equatable {
         notes = try container.decodeIfPresent([Note].self, forKey: .notes) ?? []
         talks = try container.decodeIfPresent([Talk].self, forKey: .talks) ?? []
         items = try container.decodeIfPresent([UUID: Item].self, forKey: .items) ?? [:]
+        topics = try container.decodeIfPresent([Topic].self, forKey: .topics) ?? []
+    }
+}
+
+/// A change to a topic, from a tool call, a talk or a look back at quiet
+/// study.
+struct PalTopicChange {
+    var name: String
+    var subject: String
+    /// Nil keeps the level (a new topic starts as learning).
+    var level: PalMemory.Topic.Level?
+    /// Forget the topic instead.
+    var forget = false
+    /// Why, in one short sentence.
+    var evidence: String
+    var item: (id: UUID, title: String)?
+
+    /// Reads one from a model's JSON. `items` turns item keys ("i1") or
+    /// ids into notebooks and PDFs.
+    init?(json: [String: Any], items: (String) -> (id: UUID, title: String)?) {
+        func clean(_ value: Any?, _ limit: Int) -> String {
+            String((value as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit))
+        }
+        name = clean(json["name"], 80)
+        guard !name.isEmpty else { return nil }
+        subject = clean(json["subject"], 60)
+        let level = clean(json["level"], 20).lowercased()
+        forget = level == "forget"
+        self.level = PalMemory.Topic.Level(rawValue: level)
+        evidence = clean(json["evidence"] ?? json["why"], 300)
+        let item = clean(json["item"], 60)
+        self.item = item.isEmpty ? nil : items(item)
+    }
+
+    init(name: String, subject: String, level: PalMemory.Topic.Level?, forget: Bool = false, evidence: String, item: (id: UUID, title: String)?) {
+        self.name = name
+        self.subject = subject
+        self.level = level
+        self.forget = forget
+        self.evidence = evidence
+        self.item = item
     }
 }
 
@@ -133,7 +221,99 @@ final class PalMemoryStore {
     var styleNotes: [PalMemory.Note] { memory.notes.filter { $0.kind == .style } }
     /// Newest first.
     var recentTalks: [PalMemory.Talk] { memory.talks.reversed() }
-    var isEmpty: Bool { memory.notes.isEmpty && memory.talks.isEmpty && !memory.items.values.contains { !$0.notes.isEmpty } }
+    var isEmpty: Bool {
+        memory.notes.isEmpty && memory.talks.isEmpty && memory.topics.isEmpty && !memory.items.values.contains { !$0.notes.isEmpty }
+    }
+
+    /// Weak first, then learning, then strong; the latest first in each.
+    var topics: [PalMemory.Topic] {
+        memory.topics.sorted { a, b in
+            let order: [PalMemory.Topic.Level] = [.weak, .learning, .strong]
+            let (x, y) = (order.firstIndex(of: a.level) ?? 0, order.firstIndex(of: b.level) ?? 0)
+            return x != y ? x < y : a.updated > b.updated
+        }
+    }
+
+    /// The topics that come up in a notebook or PDF.
+    func topics(in itemID: UUID) -> [PalMemory.Topic] {
+        topics.filter { $0.items.contains(itemID) }
+    }
+
+    func deleteTopic(_ id: PalMemory.Topic.ID) {
+        memory.topics.removeAll { $0.id == id }
+        save()
+    }
+
+    /// Adds topics, or changes them: one with the same name (and subject,
+    /// when both have one) is the same topic. Returns a line on each.
+    @discardableResult
+    func applyTopics(_ changes: [PalTopicChange], at date: Date = .now) -> [String] {
+        guard PalMemoryStore.isOn else { return [] }
+        var done: [String] = []
+        for change in changes {
+            let index = memory.topics.firstIndex { Self.isSame($0, change) }
+            if change.forget {
+                if let index {
+                    memory.topics.remove(at: index)
+                    done.append("Forgot “\(change.name)”.")
+                }
+                continue
+            }
+            var topic = index.map { memory.topics[$0] }
+                ?? PalMemory.Topic(name: change.name, subject: change.subject, level: change.level ?? .learning, firstSeen: date, updated: date)
+            let before = index == nil ? nil : topic.level
+            if let level = change.level { topic.level = level }
+            if topic.subject.isEmpty { topic.subject = change.subject }
+            if !change.evidence.isEmpty, topic.evidence.last?.text != change.evidence {
+                topic.evidence.append(PalMemory.Topic.Evidence(text: change.evidence, date: date))
+                if topic.evidence.count > PalMemory.maxEvidence {
+                    topic.evidence.removeFirst(topic.evidence.count - PalMemory.maxEvidence)
+                }
+            }
+            if let item = change.item {
+                if !topic.items.contains(item.id) { topic.items.append(item.id) }
+                var known = memory.items[item.id] ?? PalMemory.Item(title: item.title)
+                known.title = item.title
+                memory.items[item.id] = known
+            }
+            topic.updated = date
+            if let index { memory.topics[index] = topic } else { memory.topics.append(topic) }
+            switch before {
+            case nil: done.append("Added “\(topic.name)” as \(topic.level.rawValue).")
+            case topic.level: done.append("Updated “\(topic.name)” (still \(topic.level.rawValue)).")
+            case let old?: done.append("Moved “\(topic.name)” from \(old.rawValue) to \(topic.level.rawValue).")
+            }
+        }
+        if memory.topics.count > PalMemory.maxTopics {
+            // The ones longest untouched go first.
+            memory.topics.sort { $0.updated < $1.updated }
+            memory.topics.removeFirst(memory.topics.count - PalMemory.maxTopics)
+        }
+        save()
+        return done
+    }
+
+    private static func isSame(_ topic: PalMemory.Topic, _ change: PalTopicChange) -> Bool {
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+        guard topic.name.compare(change.name, options: options) == .orderedSame else { return false }
+        return topic.subject.isEmpty || change.subject.isEmpty || topic.subject.compare(change.subject, options: options) == .orderedSame
+    }
+
+    /// Topics as lines for her: level, name, subject, where, and why.
+    func describe(_ topics: [PalMemory.Topic], withEvidence: Bool = true) -> String {
+        topics.map { topic in
+            var line = "- [\(topic.level.rawValue)] \(topic.name)"
+            if !topic.subject.isEmpty { line += " (\(topic.subject))" }
+            let titles = topic.items.compactMap { memory.items[$0]?.title }
+            if !titles.isEmpty { line += ", in " + titles.map { "“\($0)”" }.joined(separator: ", ") }
+            if withEvidence, !topic.evidence.isEmpty {
+                line += ". Why: " + topic.evidence.suffix(3).map {
+                    "\($0.date.formatted(.dateTime.month(.abbreviated).day())): \($0.text)"
+                }.joined(separator: " ")
+            }
+            return line
+        }.joined(separator: "\n")
+    }
 
     /// Notebooks and PDFs she has notes about, most recently studied first.
     var itemsWithNotes: [(id: UUID, item: PalMemory.Item)] {
@@ -242,6 +422,8 @@ final class PalMemoryStore {
             addItemNote(note.text, to: item.id, title: item.title, at: date)
         }
 
+        applyTopics(update.topics.compactMap { PalTopicChange(json: $0, items: { keys.items[$0] }) }, at: date)
+
         if !update.summary.isEmpty {
             let talk = PalMemory.Talk(id: talkID, date: date, summary: update.summary, followUp: update.followUp, items: keys.items.values.map { $0.id })
             memory.talks.removeAll { $0.id == talkID }
@@ -344,6 +526,8 @@ struct PalMemoryUpdate {
     var summary = ""
     var followUp = ""
     var newName = ""
+    /// Topic changes, as the model wrote them (see `PalTopicChange`).
+    var topics: [[String: Any]] = []
 
     /// Reads the JSON reply, ignoring anything around it.
     init?(reply: String) {
@@ -376,6 +560,7 @@ struct PalMemoryUpdate {
             updatedItemNotes.append((key: key, text: text))
         }
         removedItemNotes = object["remove_item_notes"] as? [String] ?? []
+        topics = object["topics"] as? [[String: Any]] ?? []
         summary = clean(object["summary"])
         followUp = clean(object["follow_up"])
         newName = String(clean(object["new_name"]).prefix(30))
@@ -455,6 +640,13 @@ enum PalMemoryWriter {
                 itemLines.append("    [\(noteKey)] \(note.text)")
             }
         }
+        // Topics in these notebooks and PDFs, and the latest others, so
+        // she keeps to the same names.
+        let inTalk = Set(items.keys)
+        let topics = store.topics.sorted { a, b in
+            let (x, y) = (a.items.contains(where: inTalk.contains), b.items.contains(where: inTalk.contains))
+            return x != y ? x : a.updated > b.updated
+        }.prefix(40)
         let name = StudyPalCharacter.name ?? "The study pal"
         var talk: [String] = []
         var length = 0
@@ -473,6 +665,9 @@ enum PalMemoryWriter {
 
             The notebooks and PDFs this talk was about, with what she remembers about each:
             \(itemLines.isEmpty ? "(none: the student was in the library)" : itemLines.joined(separator: "\n"))
+
+            Topics she's keeping track of:
+            \(topics.isEmpty ? "(none yet)" : store.describe(Array(topics)))
 
             The talk:
             \(talk.reversed().joined(separator: "\n"))
@@ -502,11 +697,12 @@ enum PalMemoryWriter {
         You keep the memory of a study pal: a small creature in the Memor notes app who studies with a student and is their friend. You get what she remembers now, the notebooks and PDFs the talk was about, and the talk. Write down what will help her be a better friend and study pal to this person later.
 
         Reply with JSON only, no other text:
-        {"add": [{"kind": "about", "text": "..."}], "update": [{"id": "n2", "text": "..."}], "remove": ["n5"], "add_item_notes": [{"item": "i1", "text": "..."}], "update_item_notes": [{"id": "m1", "text": "..."}], "remove_item_notes": ["m3"], "summary": "...", "follow_up": "...", "new_name": ""}
+        {"add": [{"kind": "about", "text": "..."}], "update": [{"id": "n2", "text": "..."}], "remove": ["n5"], "add_item_notes": [{"item": "i1", "text": "..."}], "update_item_notes": [{"id": "m1", "text": "..."}], "remove_item_notes": ["m3"], "topics": [{"name": "...", "subject": "...", "level": "weak", "evidence": "...", "item": "i1"}], "summary": "...", "follow_up": "...", "new_name": ""}
 
         - "about" notes: what a good friend would remember about the person, whatever they're studying: their name, what and where they study, upcoming exams and deadlines (with real dates, worked out from today's date), their goals, what they shared about their life, running jokes.
         - "style" notes: how to be the best pal for them: the tone and humor they enjoy, how much detail they want, how they like things explained, how they like to be encouraged or corrected, and their language. Only what this talk showed, or what they asked for.
         - Item notes ("add_item_notes", by the item's key): what she should know next time that notebook or PDF is open: what it covers, where the student is in it, what they found hard or got wrong, what they still want to do. Facts about one subject go here, not in "about" notes.
+        - "topics": what they're learning, and how it's going, whatever the subject. A topic is one teachable idea or skill, named the way their material names it, in its language ("Meiosis", "Integration by parts", "Past perfect", "قانون دوم نیوتن"), with its subject. "level": "weak" when they struggled (got it wrong, asked again, were confused), "strong" when they showed they know it (explained it, answered right without help), "learning" when they're working on it or it's not clear yet, "forget" to drop one that was wrong. "evidence": one short sentence on what happened in this talk. "item": the key of the notebook or PDF it's in, or empty. Use a topic's exact name from the list to change it; add a new one only for something that really came up. Judge from what they did, not from a single slip. Leave the list empty when no topic really came up.
         - Each note is one short sentence in the third person ("Studies biology at university.", "Gets dominant and recessive alleles mixed up.").
         - Don't add what's already remembered. Update a note that changed or got more precise, using its id. Remove notes that turned out wrong, that they asked her to forget, or that no longer matter. When something is past, update it ("Had a biology exam on November 20.").
         - Never keep passwords, account or ID numbers, addresses, or anything they asked her not to remember. For sensitive things like health or family troubles, keep only what a caring friend would, in gentle words.

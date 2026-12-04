@@ -347,6 +347,7 @@ final class PDFReaderController: UIViewController {
     @objc private func pageChanged() {
         updatePageIndicator()
         schedulePositionSave()
+        StudyClock.shared.cameToPage(self)
     }
 
     @objc private func scaleChanged() {
@@ -714,6 +715,7 @@ extension PDFReaderController: PalPage {
     var palVersion: Int { contentVersion &* 100_000 &+ editor.currentPageIndex }
     var palContentVersion: Int { contentVersion }
     var palPageInView: Int? { editor.currentPageIndex }
+    var palPageNumber: Int { editor.currentPageIndex + 1 }
     var palWindow: UIWindow? { view.window }
     var canAddImages: Bool { true }
 

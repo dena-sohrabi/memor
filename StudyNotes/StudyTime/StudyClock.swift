@@ -52,7 +52,7 @@ final class StudyClock {
 
     /// This iPad, so its logs are its own. The vendor ID, which (unlike a
     /// saved setting) isn't copied to a new iPad from a backup.
-    private let device: String
+    let device: String
     @ObservationIgnored private var container: ModelContainer?
     @ObservationIgnored private var today: Today?
     @ObservationIgnored private var lastBeat: (date: Date, item: StudyItem)?
@@ -60,6 +60,10 @@ final class StudyClock {
     @ObservationIgnored private var pending: (date: Date, item: StudyItem)?
     /// What you were last doing something in, for typing on a keyboard.
     @ObservationIgnored private var lastItem: StudyItem?
+    /// The same three, for pages (see `StudyPageBeat`).
+    @ObservationIgnored private var lastPageBeat: PageMoment?
+    @ObservationIgnored private var pendingPage: PageMoment?
+    @ObservationIgnored private var lastPage: (item: StudyItem, page: Int)?
     @ObservationIgnored private var titles: [OpenTarget: String] = [:]
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var lastSave = Date.distantPast
@@ -71,7 +75,14 @@ final class StudyClock {
         var log: StudyLog
         var beats: [StudyBeat]
         var items: [StudyItem]
+        var pageBeats: [StudyPageBeat] = []
         var hasChanges = false
+    }
+
+    private struct PageMoment {
+        var date: Date
+        var item: StudyItem
+        var page: Int
     }
 
     private init() {
@@ -112,13 +123,42 @@ final class StudyClock {
     /// doesn't count).
     func activity(in target: OpenTarget?) {
         guard let target else { return }
-        record(StudyItem(target, title: title(of: target)))
+        let item = StudyItem(target, title: title(of: target))
+        record(item)
+        if let page = Self.page(in: target) {
+            lastPage = (item, page)
+            recordPage(item, page: page)
+        }
     }
 
     /// You typed on a keyboard, in whatever you last touched.
     func typed() {
         guard let lastItem, lastItem.kind != .pal else { return }
         record(lastItem)
+        if let lastPage, lastPage.item == lastItem { recordPage(lastItem, page: lastPage.page) }
+    }
+
+    /// A page came into view: a notebook page opened, or a PDF turned to
+    /// another page. The time from here goes to the new page, even before
+    /// you touch it.
+    func cameToPage(_ page: PalPage) {
+        let target: OpenTarget = page.palKind == .pdf ? .pdf(page.palItemID) : .notebook(page.palItemID)
+        let item = StudyItem(target, title: title(of: target))
+        let number = page.palPageNumber
+        if let lastPage, lastPage.item == item, lastPage.page == number { return }
+        lastPage = (item, number)
+        recordPage(item, page: number)
+    }
+
+    /// The page you're on in `target`: the one in the window you're using,
+    /// or else any open one of it.
+    private static func page(in target: OpenTarget) -> Int? {
+        let id: UUID = switch target {
+        case .notebook(let id), .pdf(let id): id
+        }
+        let workspace = PalWorkspace.shared
+        if let focused = workspace.focusedPage, focused.palItemID == id { return focused.palPageNumber }
+        return workspace.openPages.first { $0.palItemID == id }?.palPageNumber
     }
 
     /// You sent your study pal a message, by voice or in writing.
@@ -171,12 +211,25 @@ final class StudyClock {
     }
 
     private func add(_ item: StudyItem, at date: Date) {
+        guard var day = day(for: date), let index = Self.index(of: item, in: &day) else { return }
+        day.beats.append(StudyBeat(time: UInt32(max(date.timeIntervalSince1970, 0)), item: UInt16(index)))
+        day.hasChanges = true
+        today = day
+        lastBeat = (date, item)
+    }
+
+    /// Today's log, a new one after midnight.
+    private func day(for date: Date) -> Today? {
         let key = Self.dayKey(date)
         if today?.key != key {
             save()
             today = openToday(key, date: date)
         }
-        guard var day = today else { return }
+        return today
+    }
+
+    /// `item`'s place in the day's list, added if it's new.
+    private static func index(of item: StudyItem, in day: inout Today) -> Int? {
         let index: Int
         if let found = day.items.firstIndex(of: item) {
             index = found
@@ -184,11 +237,36 @@ final class StudyClock {
             day.items.append(item)
             index = day.items.count - 1
         }
-        guard index <= Int(UInt16.max) else { return }
-        day.beats.append(StudyBeat(time: UInt32(max(date.timeIntervalSince1970, 0)), item: UInt16(index)))
+        return index <= Int(UInt16.max) ? index : nil
+    }
+
+    /// A moment on a page: kept when it's another page than the last, or
+    /// 15 seconds after it on the same page.
+    private func recordPage(_ item: StudyItem, page: Int, at date: Date = .now) {
+        guard container != nil, page > 0 else { return }
+        if let last = lastPageBeat, last.item == item, last.page == page, date >= last.date,
+           date.timeIntervalSince(last.date) < Self.spacing {
+            pendingPage = PageMoment(date: date, item: item, page: page)
+            return
+        }
+        addPendingPage()
+        addPage(PageMoment(date: date, item: item, page: page))
+    }
+
+    private func addPendingPage() {
+        guard let pendingPage else { return }
+        self.pendingPage = nil
+        if let lastPageBeat, pendingPage.date <= lastPageBeat.date { return }
+        addPage(pendingPage)
+    }
+
+    private func addPage(_ moment: PageMoment) {
+        guard var day = day(for: moment.date), let index = Self.index(of: moment.item, in: &day) else { return }
+        day.pageBeats.append(StudyPageBeat(time: UInt32(max(moment.date.timeIntervalSince1970, 0)), item: UInt16(index),
+                                           page: UInt16(clamping: moment.page)))
         day.hasChanges = true
         today = day
-        lastBeat = (date, item)
+        lastPageBeat = moment
     }
 
     private func openToday(_ key: String, date: Date) -> Today? {
@@ -196,7 +274,7 @@ final class StudyClock {
         let device = device
         let descriptor = FetchDescriptor<StudyLog>(predicate: #Predicate { $0.day == key && $0.device == device })
         if let log = try? context.fetch(descriptor).first {
-            return Today(key: key, log: log, beats: log.decodedBeats, items: log.decodedItems)
+            return Today(key: key, log: log, beats: log.decodedBeats, items: log.decodedItems, pageBeats: log.decodedPageBeats)
         }
         let log = StudyLog(day: key, dayStart: Calendar.current.startOfDay(for: date), device: device)
         context.insert(log)
@@ -207,8 +285,10 @@ final class StudyClock {
     /// includes them.
     func writeToLog() {
         addPending()
+        addPendingPage()
         guard var day = today, day.hasChanges else { return }
         day.log.beats = StudyBeat.encode(day.beats)
+        day.log.pageBeats = StudyPageBeat.encode(day.pageBeats)
         day.log.items = (try? JSONEncoder().encode(day.items)) ?? Data()
         day.log.updatedAt = .now
         day.hasChanges = false

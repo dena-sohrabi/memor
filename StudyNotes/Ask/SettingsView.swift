@@ -428,7 +428,7 @@ private struct MemoryPage: View {
             Section {
                 Toggle("Remember Our Talks", isOn: $remembers)
             } footer: {
-                Text("She writes down what's worth remembering as you talk: about you and how you like her to be, which goes with every talk; about each notebook and PDF, which goes along only while it's open; and a line about each talk, which she looks up only when it helps. It's kept in your iCloud, so it's the same on all your iPads. Swipe to delete anything.")
+                Text("She writes down what's worth remembering as you talk: about you and how you like her to be, which goes with every talk; about each notebook and PDF, which goes along only while it's open; and a line about each talk, which she looks up only when it helps. She also keeps the topics you study, each weak, learning or strong, from your talks and from looking back at the pages you studied on your own. It's kept in your iCloud, so it's the same on all your iPads. Swipe to delete anything.")
             }
 
             if store.isEmpty {
@@ -440,6 +440,18 @@ private struct MemoryPage: View {
 
             notes("About You", store.aboutNotes)
             notes("How She Is with You", store.styleNotes)
+
+            let topics = store.topics
+            if !topics.isEmpty {
+                Section("Topics") {
+                    ForEach(topics) { topic in
+                        TopicRow(topic: topic)
+                    }
+                    .onDelete { offsets in
+                        for index in offsets { store.deleteTopic(topics[index].id) }
+                    }
+                }
+            }
 
             ForEach(store.itemsWithNotes, id: \.id) { entry in
                 Section("“\(entry.item.title)”") {
@@ -499,6 +511,37 @@ private struct MemoryPage: View {
     }
 }
 
+/// A topic she keeps: its name, how it's going, and her latest reason.
+private struct TopicRow: View {
+    let topic: PalMemory.Topic
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(topic.name)
+                Spacer()
+                Text(topic.level.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(color)
+            }
+            let detail = [topic.subject, topic.evidence.last?.text ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var color: Color {
+        switch topic.level {
+        case .weak: .orange
+        case .learning: .blue
+        case .strong: .green
+        }
+    }
+}
+
 // MARK: Privacy
 
 /// What stays on the iPad and what leaves it, in plain words.
@@ -509,10 +552,10 @@ private struct PrivacyPage: View {
                 Text("Your API keys, in the Keychain. Her reminders, which are notifications on this iPad. The AI usage log in Settings → AI Usage: which model each request went to, its token counts and its cost, never what was said.")
             }
             Section("Kept in Your iCloud") {
-                Text("Your notebooks, pages, PDFs, handwriting, typed notes and chats with her. Your study time: when you were active and in which notebook or PDF, never what you did. Her memory, which you can read and delete in Settings → Memory, her name and your settings. They're saved to your own iCloud, never to a Memor server, so they're on all your iPads and come back if you reinstall Memor.")
+                Text("Your notebooks, pages, PDFs, handwriting, typed notes and chats with her. Your study time: when you were active, in which notebook or PDF and on which page, never what you did there. Her memory, which you can read and delete in Settings → Memory, her name and your settings. They're saved to your own iCloud, never to a Memor server, so they're on all your iPads and come back if you reinstall Memor.")
             }
             Section("Sent to Her Mind (Anthropic or OpenAI), When You Message Her") {
-                Text("Your message as text, pictures of the pages on your screen and their text, what you circled or selected, what she remembers about you and those notes, and what she finds when she searches your notes for you. When a talk pauses, the same company's small model writes down what she should remember from it.")
+                Text("Your message as text, pictures of the pages on your screen and their text, what you circled or selected, what she remembers about you and those notes, and what she finds when she searches your notes for you. When a talk pauses, the same company's small model writes down what she should remember from it. After you've studied on your own for a while, that small model also gets how long you spent on each page, the text of the pages you spent the most time on, what you highlighted and typed there, and pictures of your handwriting on notebook pages, to update her topics. That's off when Remember Our Talks is off.")
             }
             Section("Sent Through Your Live Server, in a Call") {
                 Text("While a live call is on, your voice goes through your own Memor Live server, which passes it on without keeping it, to OpenAI's GPT-Live, with the words on your open pages so they're heard right. What you ask goes on to her mind as above, and her answers go back to GPT-Live to be spoken. Your OpenAI key for calls is on that server, not on this iPad.")

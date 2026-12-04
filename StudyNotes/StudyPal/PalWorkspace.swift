@@ -69,6 +69,9 @@ protocol PalPage: AnyObject {
     var palContentVersion: Int { get }
     /// On a PDF, the page in view (from 0); nil on a notebook page.
     var palPageInView: Int? { get }
+    /// Which page it is, from 1: the PDF's page in view, or the notebook
+    /// page's number. For study time by page (`StudyPageBeat`).
+    var palPageNumber: Int { get }
     /// The window it's in.
     var palWindow: UIWindow? { get }
     /// Whether pictures can go on it (notebook pages and PDFs both take them).

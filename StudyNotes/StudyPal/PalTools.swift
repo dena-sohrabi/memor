@@ -220,6 +220,7 @@ enum PalTools {
         ]
         tools += PalAppTools.definitions()
         tools += PalMoreTools.definitions()
+        tools += PalLearningTools.definitions()
         if canDraw {
             let pictureWidth: [String: Any] = ["type": ["number", "null"], "description": "Width on the page, in page points, as big as you like; the height follows the picture's shape. Null for the usual size (400 points on its longer side)."]
             tools.append(function("add_image_from_web",
@@ -291,7 +292,7 @@ enum PalTools {
         case "recall": PalActivity(text: "Thinking back…", symbol: "clock.arrow.circlepath")
         case "add_image_from_web": PalActivity(text: "Finding a picture…", symbol: "photo.on.rectangle")
         case "draw_picture": PalActivity(text: "Creating an image…", symbol: "photo")
-        default: PalMoreTools.status(for: name)
+        default: PalMoreTools.status(for: name) ?? PalLearningTools.status(for: name)
         }
     }
 
@@ -309,6 +310,9 @@ enum PalTools {
             return outcome
         }
         if let outcome = await PalMoreTools.run(name: name, input: input, context: context) {
+            return outcome
+        }
+        if let outcome = PalLearningTools.run(name: name, input: input) {
             return outcome
         }
         switch name {

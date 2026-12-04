@@ -399,7 +399,10 @@ final class NotebookCanvasController: UIViewController {
         super.viewDidAppear(animated)
         canvasView.becomeFirstResponder()
         windowUndoManager = canvasView.undoManager
-        if !isLeaving { PalWorkspace.shared.register(self) }
+        if !isLeaving {
+            PalWorkspace.shared.register(self)
+            StudyClock.shared.cameToPage(self)
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -1171,6 +1174,7 @@ extension NotebookCanvasController: PalPage {
     var palVersion: Int { contentVersion &* 10_000 &+ viewportVersion }
     var palContentVersion: Int { contentVersion }
     var palPageInView: Int? { nil }
+    var palPageNumber: Int { page.number }
     var palWindow: UIWindow? { view.window }
     var canAddImages: Bool { true }
 

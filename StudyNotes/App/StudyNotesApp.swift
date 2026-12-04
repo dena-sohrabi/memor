@@ -18,6 +18,8 @@ struct StudyNotesApp: App {
         _ = Pal.shared
         // Counts the time you study, for Study Time and its widgets.
         StudyClock.shared.start(container)
+        // The study pal looks back at how you studied on your own.
+        if !Self.isDemo { PalStudyReflection.shared.start() }
         #if DEBUG && targetEnvironment(simulator)
         if Self.isDemo {
             Pal.shared.brain.showDemoChat()
