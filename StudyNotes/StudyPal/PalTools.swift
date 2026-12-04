@@ -125,10 +125,15 @@ enum PalTools {
                      "Add a typed note to the page, in the page's own text style. For longer text, or where their notes are typed. Plain text with simple line breaks.",
                      ["page": page, "pdf_page": pdfPage, "text": text("The note."), "x": x, "y": y, "color": color]),
             function("mark",
-                     "Draw a hand-drawn mark on the page, in ink: circle, underline, double_underline, box or strike around an area; check or cross beside it; bracket on its left; or an arrow from the area to a point (to_x, to_y). Use it to point at things, like a mistake (red) or what's right (green).",
+                     "Draw a hand-drawn mark on the page, in ink: circle, underline, double_underline, box or strike around an area; check or cross beside it; bracket on its left; or an arrow from the area to a point (to_x, to_y). Use it to point at things, like a mistake (red) or what's right (green). On a PDF, to mark its own text give `text` (the words, exactly as on the page) or `line` (a text_lines id) instead of an area: the mark then lands right on the print (an underline just under the letters, a check just after the word, on the left for Persian). Guessed areas tend to be off.",
                      ["page": page, "pdf_page": pdfPage,
                       "kind": ["type": "string", "enum": ["circle", "underline", "double_underline", "box", "strike", "arrow", "check", "cross", "bracket"]],
-                      "x": number, "y": number, "width": number, "height": number,
+                      "text": ["type": ["string", "null"], "description": "PDF only: the words of the PDF's text to mark, exactly as on the page (a word, a phrase, or a short sentence). Null otherwise."],
+                      "line": ["type": ["string", "null"], "description": "PDF only: a whole line of the PDF's text to mark, by its id (t12, from get_page_items' text_lines). Null otherwise."],
+                      "x": ["type": ["number", "null"], "description": "Left edge of the area to mark, in page points. Null when marking `text` or `line`."],
+                      "y": ["type": ["number", "null"], "description": "Top edge of the area. Null with x."],
+                      "width": ["type": ["number", "null"], "description": "Width of the area. Null with x."],
+                      "height": ["type": ["number", "null"], "description": "Height of the area. Null with x."],
                       "to_x": ["type": ["number", "null"], "description": "Where an arrow points, in page points. Null otherwise."],
                       "to_y": ["type": ["number", "null"]],
                       "color": color]),
@@ -406,14 +411,24 @@ enum PalTools {
             return .text("Added a typed note with id \(id.uuidString).", changedPage: true)
 
         case "mark":
-            guard let kind = mark(string(input["kind"])),
-                  let x = number(input["x"]), let y = number(input["y"]),
-                  let width = number(input["width"]), let height = number(input["height"]) else {
-                return .text("`kind` must be one of the marks, and x, y, width and height numbers.", isError: true)
+            guard let kind = mark(string(input["kind"])) else {
+                return .text("`kind` must be one of the marks.", isError: true)
             }
-            let rect = CGRect(x: x, y: y, width: max(width, 1), height: max(height, 1))
-            let problem = page.palMark(kind, around: rect, to: point(input["to_x"], input["to_y"]), color: PalColor.parse(string(input["color"])), in: place)
-            return problem.map { Outcome.text($0, isError: true) } ?? Outcome.text("Marked it.", changedPage: true)
+            var target: PalMarkTarget?
+            if let words = string(input["text"]), !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                target = .text(words)
+            } else if let line = string(input["line"]), !line.trimmingCharacters(in: .whitespaces).isEmpty {
+                target = .line(line)
+            }
+            var rect: CGRect?
+            if let x = number(input["x"]), let y = number(input["y"]), let width = number(input["width"]), let height = number(input["height"]) {
+                rect = CGRect(x: x, y: y, width: max(width, 1), height: max(height, 1))
+            }
+            guard rect != nil || target != nil else {
+                return .text("Give the area to mark (x, y, width and height), or on a PDF the `text` or `line` to mark.", isError: true)
+            }
+            let marked = page.palMark(kind, around: rect, target: target, to: point(input["to_x"], input["to_y"]), color: PalColor.parse(string(input["color"])), in: place)
+            return .text(marked.result, isError: marked.isError, changedPage: !marked.isError)
 
         case "draw":
             let strokes = (input["strokes"] as? [Any] ?? []).compactMap { string($0) }.filter { !$0.isEmpty }

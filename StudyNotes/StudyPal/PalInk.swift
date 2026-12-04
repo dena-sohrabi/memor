@@ -110,13 +110,15 @@ nonisolated enum PalInk {
     }
 
     /// The pen for writing `letterHeight` tall: as thick as asked, but kept
-    /// near the font's own line (from 80% of it to twice it), so the traced
-    /// letters look the way the font draws them.
+    /// near the font's own line (from 80% of it to three times it, or a
+    /// bold pen's thickness for the size when the font's line is very
+    /// fine), so the traced letters look the way the font draws them and
+    /// bold still comes out bold.
     private static func fontPen(_ asked: CGFloat, letterHeight: CGFloat) -> CGFloat {
         let asked = max(asked, 0.1)
         guard let handFont else { return asked }
         let line = handFont.thickness * letterHeight
-        return min(max(asked, line * 0.8), line * 2)
+        return min(max(asked, line * 0.8), max(line * 3, letterHeight * 0.27, 1.35))
     }
 
     // MARK: Layout
@@ -610,13 +612,15 @@ nonisolated enum PalInk {
 
     /// A hand-drawn mark: `circle` is a loose ellipse around `rect` (slightly overshooting its start, like a real pen), `underline` sits just under it, `strike` through its middle, `box` a hand-drawn rectangle, `bracket` a curly brace on its left, `check`/`cross` small marks at its right side, `arrow` from `rect`'s center to `to` (or pointing at `rect` from its upper-left when `to` is nil) with a head.
     /// The arrow leaves from the edge of `rect`, so it doesn't cover what's inside.
-    static func mark(_ kind: Mark, around rect: CGRect, to: CGPoint?, color: UIColor, penWidth: CGFloat, seed: UInt64 = 1) -> [PKStroke] {
+    /// `baseline` (page y) is where the letters in `rect` sit, when it's known: underlines then go just under it, crossing the tails of g and y the way a pen does, instead of under the lowest tail. With `rightToLeft` (Persian), `check` and `cross` go at its left, where the text ends.
+    static func mark(_ kind: Mark, around rect: CGRect, baseline: CGFloat? = nil, rightToLeft: Bool = false, to: CGPoint?, color: UIColor, penWidth: CGFloat, seed: UInt64 = 1) -> [PKStroke] {
         let rect = rect.standardized
         guard rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite else { return [] }
         if let to, !(to.x.isFinite && to.y.isFinite) { return [] }
         let penWidth = max(penWidth, 0.1)
         var random = SplitMix64(seed: seed)
-        let paths = shape(of: kind, around: rect, to: to, penWidth: penWidth, random: &random)
+        let baseline = baseline.flatMap { $0.isFinite && $0 > rect.minY && $0 <= rect.maxY ? $0 : nil }
+        let paths = shape(of: kind, around: rect, baseline: baseline, rightToLeft: rightToLeft, to: to, penWidth: penWidth, random: &random)
         let pen = byHand(paths, color: color, penWidth: penWidth, size: max(rect.width, rect.height, 10), random: &random)
         return pen.strokes
     }
@@ -788,17 +792,24 @@ nonisolated enum PalInk {
     }
 
     /// The mark's strokes in page points, before the hand's wander.
-    private static func shape(of kind: Mark, around rect: CGRect, to target: CGPoint?, penWidth: CGFloat, random: inout SplitMix64) -> [[CGPoint]] {
+    private static func shape(of kind: Mark, around rect: CGRect, baseline: CGFloat?, rightToLeft: Bool, to target: CGPoint?, penWidth: CGFloat, random: inout SplitMix64) -> [[CGPoint]] {
         let pad = min(max(penWidth * 2, min(rect.width, rect.height) * 0.15, 5), 16)
-        let below = max(penWidth * 1.5, rect.height * 0.08 + 1.5)
+        // Under the letters: just under their baseline (through the tails),
+        // or else just under the whole rect.
+        let line: CGFloat
+        if let baseline {
+            line = baseline + max(penWidth * 1.1, (baseline - rect.minY) * 0.16)
+        } else {
+            line = rect.maxY + max(penWidth * 1.5, rect.height * 0.08 + 1.5)
+        }
         switch kind {
         case .circle:
             return [loop(around: rect, pad: pad, random: &random)]
         case .underline:
-            return [underline(rect, below: below, inset: 0, pad: pad, random: &random)]
+            return [underline(rect, at: line, inset: 0, pad: pad, random: &random)]
         case .doubleUnderline:
-            let first = underline(rect, below: below, inset: 0, pad: pad, random: &random)
-            let second = underline(rect, below: below + max(penWidth * 2.6, 4), inset: rect.width * 0.04, pad: pad, random: &random)
+            let first = underline(rect, at: line, inset: 0, pad: pad, random: &random)
+            let second = underline(rect, at: line + max(penWidth * 2.6, 4), inset: rect.width * 0.04, pad: pad, random: &random)
             return [first, second]
         case .strike:
             let y = rect.midY + random.signed() * rect.height * 0.05
@@ -811,7 +822,7 @@ nonisolated enum PalInk {
             return [brace(beside: rect, pad: pad)]
         case .check:
             let size = min(max(rect.height * 0.9, 12), 44)
-            let x = rect.maxX + pad * 0.8, y = rect.midY
+            let x = rightToLeft ? rect.minX - pad * 0.8 - size * 0.92 : rect.maxX + pad * 0.8, y = rect.midY
             let corner = CGPoint(x: x + size * 0.32, y: y + size * 0.38)
             let end = CGPoint(x: x + size * (0.92 + random.signed() * 0.05), y: y - size * 0.6)
             var path = straight(CGPoint(x: x, y: y - size * 0.04), corner, bow: size * 0.02)
@@ -819,7 +830,7 @@ nonisolated enum PalInk {
             return [path]
         case .cross:
             let size = min(max(rect.height * 0.75, 10), 36)
-            let x = rect.maxX + pad * 0.8, y = rect.midY
+            let x = rightToLeft ? rect.minX - pad * 0.8 - size : rect.maxX + pad * 0.8, y = rect.midY
             let firstBow = random.signed() * size * 0.03
             let secondBow = random.signed() * size * 0.03
             return [
@@ -864,11 +875,13 @@ nonisolated enum PalInk {
         }
     }
 
-    private static func underline(_ rect: CGRect, below: CGFloat, inset: CGFloat, pad: CGFloat, random: inout SplitMix64) -> [CGPoint] {
-        let y = rect.maxY + below
-        let start = CGPoint(x: rect.minX - pad * 0.3 + inset + random.signed() * 2, y: y + random.signed())
-        let end = CGPoint(x: rect.maxX + pad * 0.3 - inset + random.signed() * 2, y: y + random.signed() * 1.5)
-        return straight(start, end, bow: random.signed() * min(3, max(rect.width * 0.01, 0.5)))
+    /// A line under `rect`'s width, at page y `y`.
+    private static func underline(_ rect: CGRect, at y: CGFloat, inset: CGFloat, pad: CGFloat, random: inout SplitMix64) -> [CGPoint] {
+        // The hand's slip, kept small next to small print.
+        let slip = min(max(rect.height * 0.1, 0.4), 1.5)
+        let start = CGPoint(x: rect.minX - pad * 0.3 + inset + random.signed() * 2, y: y + random.signed() * slip * 0.7)
+        let end = CGPoint(x: rect.maxX + pad * 0.3 - inset + random.signed() * 2, y: y + random.signed() * slip)
+        return straight(start, end, bow: random.signed() * min(3, slip * 1.5, max(rect.width * 0.01, 0.5)))
     }
 
     /// A rectangle in one stroke, running on a little past its first corner.

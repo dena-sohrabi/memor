@@ -1311,12 +1311,15 @@ extension NotebookCanvasController: PalPage {
         return ("Wrote it by hand at x \(Int(box.minX)), y \(Int(box.minY)), width \(Int(box.width)), height \(Int(box.height)).", false)
     }
 
-    func palMark(_ mark: PalInk.Mark, around rect: CGRect, to: CGPoint?, color: UIColor?, in place: PalPlace) -> String? {
+    func palMark(_ mark: PalInk.Mark, around rect: CGRect?, target: PalMarkTarget?, to: CGPoint?, color: UIColor?, in place: PalPlace) -> (result: String, isError: Bool) {
+        guard let rect else {
+            return ("`text` and `line` work on PDF pages. On a notebook page, give the area to mark (x, y, width and height).", true)
+        }
         let style = PalInkReading.style(of: canvasView.drawing, fallbackHeight: 20 / max(canvasView.zoomScale, 0.05))
         let strokes = PalInk.mark(mark, around: rect, to: to, color: color ?? PalColor.red, penWidth: max(style.penWidth, 2), seed: UInt64.random(in: 1...UInt64.max))
-        guard !strokes.isEmpty else { return "Couldn't draw that mark." }
+        guard !strokes.isEmpty else { return ("Couldn't draw that mark.", true) }
         PalInkEditing.add(strokes, to: canvasView, actionName: "Mark")
-        return nil
+        return ("Marked it.", false)
     }
 
     func palDraw(_ strokes: [String], at origin: CGPoint?, size: CGSize, color: UIColor?, penWidth: CGFloat?, in place: PalPlace) -> (result: String, isError: Bool) {

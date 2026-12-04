@@ -302,11 +302,14 @@ enum PalInkReading {
     /// How thick her pen is for writing `letterHeight` tall: as thick as
     /// theirs, for its size, but never so thin it's hard to read (a fine
     /// pen makes hers spidery and faint, like pencil next to the book's
-    /// print). Bold is about half as thick again.
+    /// print), and never under about a point, however small the writing
+    /// (small writing tucked between a book's lines is where it fades most).
+    /// Bold is about half as thick again. Neither gets so thick for its
+    /// size that the letters clog up.
     static func penWidth(_ style: Style, letterHeight: CGFloat, bold: Bool) -> CGFloat {
-        let matched = max(style.penWidth * letterHeight / max(style.letterHeight, 1), letterHeight * 0.115)
-        guard bold else { return matched }
-        return min(max(matched * 1.6, letterHeight * 0.14), letterHeight * 0.22)
+        let matched = max(style.penWidth * letterHeight / max(style.letterHeight, 1), letterHeight * 0.13, 0.95)
+        guard bold else { return min(matched, max(letterHeight * 0.2, 0.95)) }
+        return min(max(matched * 1.55, letterHeight * 0.18, 1.35), max(letterHeight * 0.27, 1.35))
     }
 
     /// The lightest her ink may be (see `lightness`): about as light as a

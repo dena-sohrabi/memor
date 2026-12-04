@@ -113,8 +113,11 @@ protocol PalPage: AnyObject {
     /// at `anchor` (PDF pages), or in free space. Returns what happened,
     /// for her.
     func palWrite(_ text: String, at origin: CGPoint?, anchor: PalWriteAnchor?, letterHeight: CGFloat?, bold: Bool, color: UIColor?, in place: PalPlace) -> (result: String, isError: Bool)
-    /// Draws a mark (a circle, underline, arrow…) on the page.
-    func palMark(_ mark: PalInk.Mark, around rect: CGRect, to: CGPoint?, color: UIColor?, in place: PalPlace) -> String?
+    /// Draws a mark (a circle, underline, arrow…) on the page: around
+    /// `rect`, or on a PDF around `target` (some of its words, or one of
+    /// its lines), fitted to where the print really is. Returns what
+    /// happened, for her.
+    func palMark(_ mark: PalInk.Mark, around rect: CGRect?, target: PalMarkTarget?, to: CGPoint?, color: UIColor?, in place: PalPlace) -> (result: String, isError: Bool)
     /// Sketches by hand in a box of `size`, with its top-left at `origin`
     /// (or in free space beside `place.near`, or in view): each stroke in
     /// the box's own coordinates (see `PalInk.sketch`), in `color` (or
@@ -336,6 +339,15 @@ final class PalWorkspace {
         activeWindow = pick
         changes += 1
     }
+}
+
+/// What on a PDF page a mark goes on: some of its own words, or one of its
+/// lines of text.
+enum PalMarkTarget: Sendable {
+    /// These words of the PDF's text, exactly as on the page.
+    case text(String)
+    /// A line of the PDF's text, by its id from `get_page_items` ("t12").
+    case line(String)
 }
 
 /// Where her handwriting is tucked into a book's own text, the way a tutor
