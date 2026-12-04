@@ -250,7 +250,7 @@ enum PalTools {
         ]
     }
 
-    /// What she's doing while a tool runs, for the line over her head and
+    /// What she's doing while a tool runs, for the thought bubble over her head and
     /// her chat card.
     static func status(for name: String) -> PalActivity? {
         switch name {

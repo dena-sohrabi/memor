@@ -130,7 +130,7 @@ struct PalPalette: View {
                     }
 
                     if brain.isWorking, !brain.isAnswering, !brain.isCheckingIn || brain.status != nil {
-                        PalStatusLine(activity: brain.status ?? .thinking, hasHalo: false)
+                        PalStatusLine(activity: brain.status ?? .thinking)
                     }
 
                     if let errorText = brain.errorText {

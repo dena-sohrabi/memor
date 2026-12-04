@@ -2,13 +2,10 @@ import SwiftUI
 
 /// What the study pal is doing, as one line with no background, like the
 /// step updates in ChatGPT or Claude: an icon, and words with a light
-/// sweeping across them while it goes on ("Creating an image…"). Over her
-/// head it has a soft halo of the page's color, so it reads over
-/// handwriting and PDFs; in her card it doesn't need one.
+/// sweeping across them while it goes on ("Creating an image…"). It's
+/// what's inside her thought bubble, and in her card.
 struct PalStatusLine: View {
     let activity: PalActivity
-    /// The words sit straight on a page, not in her card.
-    var hasHalo = true
 
     var body: some View {
         HStack(spacing: 7) {
@@ -21,14 +18,8 @@ struct PalStatusLine: View {
                 .modifier(PalShimmer())
         }
         .font(.callout.weight(.medium))
-        .shadow(color: halo, radius: 2)
-        .shadow(color: halo, radius: 6)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.updatesFrequently)
-    }
-
-    private var halo: Color {
-        hasHalo ? Color(uiColor: .systemBackground).opacity(0.9) : .clear
     }
 }
 

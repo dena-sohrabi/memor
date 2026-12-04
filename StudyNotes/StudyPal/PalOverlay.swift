@@ -7,8 +7,8 @@ import SwiftUI
 /// - No buttons beside her: hold her and let go for a small menu that
 ///   picks Voice or Chat.
 /// - Voice: no words on screen, except what she's doing while she uses a
-///   tool ("Creating an image…"), in a line over her head with no
-///   background. Tap her to talk. With a Live server, that's a call: a
+///   tool ("Creating an image…"), in a cartoon thought bubble over her
+///   head. Tap her to talk. With a Live server, that's a call: a
 ///   soft glow while it's on, just talk, and tap her again to hang up.
 ///   Without one, it's a voice message: talk, then tap again to send, and
 ///   she answers out loud (tap her while she talks to hush her). If
@@ -89,7 +89,7 @@ struct PalOverlay: View {
                     perch(layout, size: proxy.size)
                     compose(layout)
                     bubble(layout)
-                    statusLine(layout, size: proxy.size)
+                    thought(layout, size: proxy.size)
                     problemButton(layout)
                     choices(in: proxy.size)
                     nameCard(in: proxy.size)
@@ -252,7 +252,7 @@ struct PalOverlay: View {
 
     /// Chat mode: what she's hearing or saying, over her head, while her
     /// card is closed. Voice mode never shows words. What she's doing with
-    /// a tool is the status line instead.
+    /// a tool is her thought bubble instead.
     private var bubbleText: String? {
         guard !pal.isVoiceMode, !showsCard, !isNaming else { return nil }
         if let problem = pal.listener.problem ?? pal.speaker.problem { return problem }
@@ -291,23 +291,15 @@ struct PalOverlay: View {
         }
     }
 
-    /// What she's doing with a tool, over her head, in both modes (her card
-    /// shows its own): one line with no background, like the step updates
-    /// in AI chat apps. Each step fades into the next. It sits clear of the
-    /// compose box beside her (Chat mode), and of the "!".
+    /// What she's doing with a tool, in both modes (her card shows its
+    /// own): a thought bubble over her head. It stays while she goes from
+    /// one step to the next, with the words changing inside.
     @ViewBuilder
-    private func statusLine(_ layout: Layout, size: CGSize) -> some View {
+    private func thought(_ layout: Layout, size: CGSize) -> some View {
         if layout.palFits, brain.isWorking, let activity = brain.status, !showsCard, !isNaming {
-            let width = min(Layout.statusWidth, size.width - 24)
-            PalStatusLine(activity: activity)
-                .frame(width: width)
-                .position(
-                    x: min(max(layout.palCenter.x, width / 2 + 12), size.width - width / 2 - 12),
-                    y: layout.statusY(clearingProblem: voiceProblem != nil)
-                )
-                .allowsHitTesting(false)
-                .id(activity)
-                .transition(.opacity.combined(with: .offset(y: 4)))
+            PalThought(activity: activity, spot: layout.thoughtSpot(in: size))
+                .frame(width: size.width, height: size.height)
+                .transition(.opacity)
         }
     }
 
@@ -510,7 +502,7 @@ struct PalOverlay: View {
     ///   window, it goes under her, or over her head). Nothing else sits
     ///   beside her.
     /// - Over her head: the bubble (Chat mode) or the "!" (Voice mode), and
-    ///   the status line while she uses a tool.
+    ///   her thought bubble while she uses a tool, a little to one side.
     fileprivate struct Layout {
         var pal: CGSize
         var palCenter: CGPoint
@@ -533,14 +525,18 @@ struct PalOverlay: View {
         /// mode); infinitely far away otherwise.
         var besideTop: CGFloat
         var besideBottom: CGFloat
+        var safeTop: CGFloat
+        /// Which side the compose box is on, when it's beside her.
+        var composeSide: HorizontalEdge?
+        /// The top of her head, or of the compose box when it's over her
+        /// head: where her thought rises from.
+        var headTop: CGPoint
         /// How far the card is from the top-right corner, kept on screen.
         var panelOffset: CGSize
         /// Where the card's top is when it hasn't been moved: below the toolbar.
         var panelTop: CGFloat
 
         static let bubbleWidth: CGFloat = 360
-        /// Room for the longest status line.
-        static let statusWidth: CGFloat = 320
         /// About six lines.
         static let bubbleMaxHeight: CGFloat = 150
         static let panelWidth: CGFloat = 380
@@ -570,6 +566,7 @@ struct PalOverlay: View {
             let roomy = size.width >= 760
             let pal = roomy ? CGSize(width: 260, height: 186) : CGSize(width: 190, height: 136)
             self.pal = pal
+            self.safeTop = safeTop
             palFits = size.width >= pal.width + 24 && size.height >= pal.height + 48
             // Below the navigation bar.
             panelTop = safeTop + 56
@@ -647,6 +644,7 @@ struct PalOverlay: View {
 
             // Over her head, past the compose box if it's there.
             let top = composeOverHead ? overHead - Self.composeHeight - 16 : overHead
+            headTop = CGPoint(x: center.x, y: top)
             let foot = composeUnderFeet ? underFeet + Self.composeHeight + 16 : underFeet
             let roomAbove = top - (safeTop + 8)
             let roomBelow = bottom - foot - 8
@@ -661,33 +659,37 @@ struct PalOverlay: View {
             if !isVoice, besideRoom >= 240 {
                 besideTop = composeEdge.y - Self.composeHeight
                 besideBottom = composeEdge.y
+                composeSide = onRight ? .trailing : .leading
             } else {
                 besideTop = .infinity
                 besideBottom = -.infinity
+                composeSide = nil
             }
         }
 
-        /// The middle of the status line: over her head and over the
-        /// compose box beside her (or under her feet and under it), so it
-        /// never runs into it, wherever she sits. `clearingProblem`: the
-        /// "!" is showing, and the line goes past it too.
-        func statusY(clearingProblem: Bool) -> CGFloat {
-            // Half the line's height, and a little room.
-            let half: CGFloat = 12
-            let gap: CGFloat = 6
-            if bubbleAbove {
-                var y = min(bubbleAnchor.y - 14, besideTop - gap - half)
-                if clearingProblem, problemCenter.y < palCenter.y {
-                    y = min(y, problemCenter.y - 18 - gap - half)
-                }
-                return y
-            } else {
-                var y = max(bubbleAnchor.y + 14, besideBottom + gap + half)
-                if clearingProblem, problemCenter.y > palCenter.y {
-                    y = max(y, problemCenter.y + 18 + gap + half)
-                }
-                return y
+        /// Her thought bubble: over her head when there's room up to the
+        /// window's top, otherwise beside her head. It floats to the side
+        /// away from the compose box beside her when a cloud fits there,
+        /// and otherwise to the side with more room.
+        func thoughtSpot(in size: CGSize) -> PalThoughtSpot {
+            let isAbove = headTop.y - (safeTop + 8) >= PalThoughtLayout.roomNeeded
+            // A typical cloud, and the way out to it.
+            let needed: CGFloat = 46 + 260
+            let rightRoom = size.width - 12 - headTop.x
+            let leftRoom = headTop.x - 12
+            func room(_ side: HorizontalEdge) -> CGFloat { side == .trailing ? rightRoom : leftRoom }
+            var side: HorizontalEdge = composeSide == .trailing ? .leading : .trailing
+            if room(side) < needed {
+                side = rightRoom >= leftRoom ? .trailing : .leading
             }
+            return PalThoughtSpot(
+                head: headTop,
+                headHalfWidth: pal.width * 0.28,
+                side: side,
+                isAbove: isAbove,
+                top: safeTop + 8,
+                floor: side == composeSide ? besideTop - 6 : .infinity
+            )
         }
     }
 }

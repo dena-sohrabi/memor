@@ -12,7 +12,7 @@ import UserNotifications
 ///   pages goes to her mind, and she says its answer. Tap her again to
 ///   hang up. Without one, it's a voice message: talk, then tap again to
 ///   send, and she says her reply out loud. Either way no words show on
-///   screen, except a short line over her head while she uses a tool
+///   screen, except a thought bubble over her head while she uses a tool
 ///   ("Creating an image…").
 /// - Chat: she only writes. A compose box sits beside her, and her replies
 ///   show in her chat card.
