@@ -3,7 +3,8 @@ import os
 import SwiftData
 
 /// The library database: notebooks, pages, images, typed notes, Ask chats,
-/// PDFs (the files themselves too) and everything on them.
+/// PDFs (the files themselves too) and everything on them, and your study
+/// time (`StudyLog`).
 ///
 /// It's a database on the iPad that SwiftData mirrors to your private iCloud
 /// database, so it's on every iPad signed in to your Apple Account and comes
@@ -19,13 +20,21 @@ enum Persistence {
 
     static let log = Logger(subsystem: "com.denasohrabi.memor", category: "storage")
 
-    private static let modelTypes: [any PersistentModel.Type] = [Notebook.self, NotebookPage.self, CanvasImage.self, AskThread.self, PDFItem.self, Highlight.self, PageInk.self, TextBox.self]
+    private static let modelTypes: [any PersistentModel.Type] = [Notebook.self, NotebookPage.self, CanvasImage.self, AskThread.self, PDFItem.self, Highlight.self, PageInk.self, TextBox.self, StudyLog.self]
 
     private static func makeContainer() -> ModelContainer {
         let schema = Schema(modelTypes)
         let synced = ModelConfiguration(schema: schema, cloudKitDatabase: .private(cloudContainerID))
         // Same database file without iCloud.
         let local = ModelConfiguration(schema: schema, cloudKitDatabase: .none)
+        #if DEBUG && targetEnvironment(simulator)
+        // Sample notes for screenshots, kept apart from the real library.
+        if DemoSeeder.isOn {
+            DemoSeeder.prepare()
+            let demo = ModelConfiguration("Demo", schema: schema, url: DemoSeeder.storeURL, cloudKitDatabase: .none)
+            if let container = try? ModelContainer(for: schema, configurations: [demo]) { return container }
+        }
+        #endif
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "InitCloudKitSchema") {
             initializeCloudKitSchema()

@@ -20,6 +20,8 @@ enum CloudSettings {
         StudyPalVoice.isEnabledKey,
         PalMemoryStore.isOnKey,
         NotebookLayout.settingKey,
+        StudyClock.timeoutKey,
+        StudyClock.goalKey,
     ]
 
     private static var isStarted = false

@@ -7,12 +7,32 @@ struct StudyNotesApp: App {
 
     init() {
         container = Persistence.container
+        #if DEBUG && targetEnvironment(simulator)
+        DemoSeeder.seedIfNeeded(container)
+        #endif
         // Settings from iCloud first, so the study pal starts with them.
-        CloudSettings.start()
+        if !Self.isDemo { CloudSettings.start() }
         PDFFiles.storeMissingFiles()
         // The study pal searches your notes, and shows her reminders.
         PalLibrary.container = container
         _ = Pal.shared
+        // Counts the time you study, for Study Time and its widgets.
+        StudyClock.shared.start(container)
+        #if DEBUG && targetEnvironment(simulator)
+        if Self.isDemo {
+            Pal.shared.brain.showDemoChat()
+            DemoSeeder.startShow(container)
+        }
+        #endif
+    }
+
+    /// The simulator's sample library for screenshots (see `DemoSeeder`).
+    private static var isDemo: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        DemoSeeder.isOn
+        #else
+        false
+        #endif
     }
 
     var body: some Scene {

@@ -182,6 +182,7 @@ final class Pal {
     func send(_ text: String, spoken: Bool = false, delegation: String? = nil) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || attachedCircle != nil else { return }
+        StudyClock.shared.talkedToPal()
         lastTalkedAt = .now
         // Answering options she showed isn't a new message.
         if brain.pendingChoice != nil, attachedCircle == nil {

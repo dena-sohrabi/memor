@@ -242,6 +242,10 @@ final class NotebookCanvasController: UIViewController {
         // Only the Pencil draws. Fingers scroll, zoom and select images,
         // whatever the system's "Only Draw with Apple Pencil" setting says.
         canvasView.drawingPolicy = .pencilOnly
+        #if DEBUG && targetEnvironment(simulator)
+        // The simulator has no Pencil: `-DemoFingerInk YES` lets the pointer write.
+        if UserDefaults.standard.bool(forKey: "DemoFingerInk") { canvasView.drawingPolicy = .anyInput }
+        #endif
         // As far out as Figma goes, to see a whole page of notes at once.
         canvasView.minimumZoomScale = 0.02
         canvasView.maximumZoomScale = 4

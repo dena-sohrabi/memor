@@ -297,6 +297,8 @@ extension TextBoxView: UITextViewDelegate {
     }
 
     func textViewDidChange(_ textView: UITextView) {
+        // Typing on a keyboard is study too (touches are counted by the window).
+        StudyClock.shared.typed()
         fitHeight()
         model.richText = RichText.encode(textView.attributedText)
         model.plainText = textView.text

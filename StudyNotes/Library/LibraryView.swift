@@ -23,6 +23,7 @@ struct LibraryView: View {
     @State private var renameText = ""
     @State private var deleteTarget: LibraryItem?
     @State private var showsSettings = false
+    @State private var showsStudyTime = false
 
     private let columns = [GridItem(.adaptive(minimum: 170, maximum: 240), spacing: 20, alignment: .top)]
 
@@ -67,6 +68,10 @@ struct LibraryView: View {
             }
             .navigationTitle("Memor")
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    StudyTimeButton { showsStudyTime = true }
+                }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { showsSettings = true } label: {
                         Label("Settings", systemImage: "gearshape")
@@ -98,11 +103,32 @@ struct LibraryView: View {
                 importMessage = error.localizedDescription
             }
         }
+        // On the whole stack, so a widget can open it over a notebook too.
+        .sheet(isPresented: $showsStudyTime) {
+            StudyTimeView()
+                .presentationSizing(.page)
+        }
         // The study pal, over the library and whatever is open on top of it.
         .overlay { PalOverlay() }
+        // What you do with a notebook or PDF open is study in it.
+        .countsStudyTime { AppNavigator.shared.path.last }
         // "Open in Memor" from Files, Mail or Safari. The system hands
         // over a copy in the Inbox folder, which is removed after importing.
         .onOpenURL { url in
+            // A Study Time widget.
+            if url.scheme == StudyTimeSnapshot.url.scheme {
+                guard showsSettings else {
+                    showsStudyTime = true
+                    return
+                }
+                // One sheet at a time: Settings goes first.
+                showsSettings = false
+                Task {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    showsStudyTime = true
+                }
+                return
+            }
             importPDFs([url], openAfterImport: true, removeSourcesAfterImport: url.pathComponents.contains("Inbox"))
         }
         // The main window takes it, instead of a second one opening for it.

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- The widgets read the study time totals Memor writes to the shared
+     App Group folder (see StudyTimeSnapshot.swift). -->
+<dict>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.denasohrabi.memor</string>
+	</array>
+</dict>
+</plist>

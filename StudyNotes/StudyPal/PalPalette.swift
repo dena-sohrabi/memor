@@ -542,8 +542,17 @@ struct PalComposeBar: View {
         .onChange(of: pal.typingRequests) { isFocused = true }
     }
 
+    /// The simulator's sample library for screenshots (see `DemoSeeder`).
+    private static var isDemo: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        DemoSeeder.isOn
+        #else
+        false
+        #endif
+    }
+
     private var prompt: String {
-        guard pal.hasKey else { return "Add a key in Settings to chat" }
+        guard pal.hasKey || Self.isDemo else { return "Add a key in Settings to chat" }
         let name = palName.trimmingCharacters(in: .whitespaces)
         return name.isEmpty ? "Write to your study pal…" : "Write to \(name)…"
     }

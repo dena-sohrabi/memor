@@ -19,6 +19,8 @@ struct ItemWindow: View {
         }
         .environment(\.isInItemWindow, true)
         .overlay { PalOverlay() }
+        // What you do in this window is study in its notebook or PDF.
+        .countsStudyTime { target }
         .onAppear {
             AppNavigator.shared.openWindow = openWindow
             AppNavigator.shared.dismissWindow = dismissWindow

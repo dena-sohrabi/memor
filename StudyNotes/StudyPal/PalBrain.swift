@@ -1048,3 +1048,19 @@ final class PalBrain {
         onReply?("", true)
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+extension PalBrain {
+    /// A short talk for screenshots of her chat card (see `DemoSeeder`).
+    func showDemoChat() {
+        messages = [
+            Message(role: .student, text: "can you quiz me on the organelles before friday?"),
+            Message(role: .pal, text: "Ooh, yes! 🌸 First one: which organelle is the cell's power plant, and what does it make?"),
+            Message(role: .student, text: "mitochondria, they make ATP"),
+            Message(role: .pal, text: "Spot on! That's why your muscle cells are packed with them. Next: which one packs proteins and ships them out?"),
+            Message(role: .student, text: "golgi?"),
+            Message(role: .pal, text: "Yes! Two for two. I ticked them on your Exam Review page. Ready for a harder one about the ER?"),
+        ]
+    }
+}
+#endif

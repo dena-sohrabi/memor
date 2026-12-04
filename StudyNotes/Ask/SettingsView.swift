@@ -7,6 +7,7 @@ import SwiftUI
 /// - Her name, her memory, reading replies aloud, her voice, her sounds,
 ///   and staying on screen outside Memor.
 /// - Notebooks: an infinite canvas on every page, or sheets of paper.
+/// - Study Time: when a break stops counting, and the daily goal.
 /// - Usage: what her AI requests used and cost, and a calculator.
 /// - About: what leaves your iPad, and the version.
 ///
@@ -22,6 +23,8 @@ struct SettingsView: View {
     @AppStorage(PalMemoryStore.isOnKey) private var remembers = true
     @AppStorage(PalBrainModel.settingKey) private var brainModel = ""
     @AppStorage(NotebookLayout.settingKey) private var notebookLayout: NotebookLayout = .infinite
+    @AppStorage(StudyClock.timeoutKey) private var studyTimeout = StudyClock.defaultTimeout
+    @AppStorage(StudyClock.goalKey) private var studyGoal = StudyClock.defaultGoal
     @State private var hasClaudeKey = APIKeyStore.hasKey
     @State private var hasOpenAIKey = OpenAIKeyStore.hasKey
     /// Opened for a key: once it's saved, Settings closes.
@@ -141,6 +144,17 @@ struct SettingsView: View {
                 Text("Notebooks")
             } footer: {
                 Text("Infinite Canvas gives every page endless dotted paper to scroll around. Pages gives it sheets of paper stacked top to bottom, like a real notebook: you scroll down through them, ink stays on them, and a new sheet appears as you start on the last one. Your notes stay where they are either way.")
+            }
+
+            Section {
+                NavigationLink {
+                    StudyTimeSettingsPage()
+                } label: {
+                    SettingsRow("Study Time", systemImage: "timer", color: .green,
+                                value: "\(StudyTimeFormat.duration(studyGoal)) goal")
+                }
+            } footer: {
+                Text("Time counts while you write, read or talk with her, and stops after \(studyTimeout) min without doing anything.")
             }
 
             Section {
@@ -495,7 +509,7 @@ private struct PrivacyPage: View {
                 Text("Your API keys, in the Keychain. Her reminders, which are notifications on this iPad. The AI usage log in Settings → AI Usage: which model each request went to, its token counts and its cost, never what was said.")
             }
             Section("Kept in Your iCloud") {
-                Text("Your notebooks, pages, PDFs, handwriting, typed notes and chats with her. Her memory, which you can read and delete in Settings → Memory, her name and your settings. They're saved to your own iCloud, never to a Memor server, so they're on all your iPads and come back if you reinstall Memor.")
+                Text("Your notebooks, pages, PDFs, handwriting, typed notes and chats with her. Your study time: when you were active and in which notebook or PDF, never what you did. Her memory, which you can read and delete in Settings → Memory, her name and your settings. They're saved to your own iCloud, never to a Memor server, so they're on all your iPads and come back if you reinstall Memor.")
             }
             Section("Sent to Her Mind (Anthropic or OpenAI), When You Message Her") {
                 Text("Your message as text, pictures of the pages on your screen and their text, what you circled or selected, what she remembers about you and those notes, and what she finds when she searches your notes for you. When a talk pauses, the same company's small model writes down what she should remember from it.")

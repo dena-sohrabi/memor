@@ -3,7 +3,8 @@
 <plist version="1.0">
 <!-- iCloud: CloudKit for the library database (see Persistence.swift) and
      key-value storage for the study pal's memory and settings. CloudKit
-     wakes the app with silent pushes when another iPad changes something. -->
+     wakes the app with silent pushes when another iPad changes something.
+     The App Group is a folder shared with the widgets, for study time. -->
 <dict>
 	<key>aps-environment</key>
 	<string>development</string>
@@ -14,6 +15,10 @@
 	<key>com.apple.developer.icloud-services</key>
 	<array>
 		<string>CloudKit</string>
+	</array>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.denasohrabi.memor</string>
 	</array>
 	<key>com.apple.developer.ubiquity-kvstore-identifier</key>
 	<string>$(TeamIdentifierPrefix)$(CFBundleIdentifier)</string>
