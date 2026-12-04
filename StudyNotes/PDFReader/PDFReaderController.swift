@@ -579,6 +579,11 @@ final class PDFReaderController: UIViewController {
         let hit = pdfView.hitTest(location, with: nil)
         if hit?.enclosingTextBox != nil || hit is UIControl { return }
         textBoxes.clearSelection()
+        // With any tool, a tap off the note being typed in finishes it first.
+        if tool != .text, textBoxes.editingBox != nil {
+            view.endEditing(true)
+            return
+        }
         // A tap on a picture selects it (`PDFImageCoordinator`).
         if tool != .text, images.hasImage(at: location) { return }
 

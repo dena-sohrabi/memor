@@ -9,6 +9,9 @@ final class NotebookCanvasView: PKCanvasView {
     weak var imageLayer: UIView?
     weak var textLayer: UIView?
     var onTypedCharacters: ((String) -> Bool)?
+    /// Delete or Backspace with nothing being typed in. Returns whether it
+    /// deleted something (the selected text box).
+    var onDeleteKey: (() -> Bool)?
     /// Pastes copied text or an image onto the page (Paste menu or ⌘V).
     var onPaste: (() -> Void)?
 
@@ -47,7 +50,13 @@ final class NotebookCanvasView: PKCanvasView {
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         for press in presses {
-            guard let key = press.key, Self.isPlainTyping(key) else { continue }
+            guard let key = press.key else { continue }
+            if key.keyCode == .keyboardDeleteOrBackspace || key.keyCode == .keyboardDeleteForward,
+               key.modifierFlags.isDisjoint(with: [.command, .control, .alternate]),
+               onDeleteKey?() == true {
+                return
+            }
+            guard Self.isPlainTyping(key) else { continue }
             if onTypedCharacters?(key.characters) == true { return }
         }
         super.pressesBegan(presses, with: event)
@@ -280,7 +289,9 @@ final class NotebookCanvasController: UIViewController {
             self?.startTypingInNewBox(characters) ?? false
         }
         canvasView.onPaste = { [weak self] in self?.pasteFromClipboard() }
+        canvasView.onDeleteKey = { [weak self] in self?.textBoxes.deleteSelected() ?? false }
 
+        textTap.delegate = self
         canvasView.addGestureRecognizer(textTap)
         let fingers = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         deselectTap.allowedTouchTypes = fingers
@@ -763,10 +774,14 @@ final class NotebookCanvasController: UIViewController {
         }
     }
 
+    /// A tap on the page, not on a text box (see `shouldReceive`): it
+    /// deselects the box and finishes typing in it. With the Text tool on,
+    /// `handleTextTap` finishes the typing instead.
     @objc private func handleDeselectTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended else { return }
-        if canvasView.hitTest(gesture.location(in: canvasView), with: nil)?.enclosingTextBox == nil {
-            textBoxes.clearSelection()
+        textBoxes.clearSelection()
+        if !isTextMode, textBoxes.editingBox != nil {
+            view.endEditing(true)
         }
     }
 
@@ -958,8 +973,10 @@ final class NotebookCanvasController: UIViewController {
         let location = gesture.location(in: canvasView)
         let hit = canvasView.hitTest(location, with: nil)
         if hit?.enclosingTextBox != nil || hit is UIControl { return }
-        // First tap on empty space just finishes the box being edited.
-        if textBoxes.editingBox != nil {
+        // First tap on empty space just finishes the box being edited, or
+        // deselects the selected one.
+        if hadSelectionAtTap || textBoxes.editingBox != nil {
+            textBoxes.clearSelection()
             view.endEditing(true)
             return
         }
@@ -1005,6 +1022,9 @@ extension NotebookCanvasController: PKCanvasViewDelegate {
         // back from anything else (the study pal's chat), so the palette,
         // double-tap and squeeze work again.
         images.deselect()
+        // So does typing: writing on the page finishes the text box.
+        textBoxes.clearSelection()
+        if textBoxes.editingBox != nil { view.endEditing(true) }
         pencilFocus?.pencilTouchedPage()
         // A hand resting on the screen while writing mustn't scroll the page.
         canvasView.isScrollEnabled = false
@@ -1084,12 +1104,18 @@ extension NotebookCanvasController: UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if gestureRecognizer === chromeTap {
+        // Touches on a text box are the box's own (selecting, moving, typing,
+        // picking text), so the page's taps and press leave them alone.
+        let pageGestures: [UIGestureRecognizer] = [chromeTap, textTap, deselectTap, pastePress]
+        if pageGestures.contains(where: { $0 === gestureRecognizer }), touch.view?.enclosingTextBox != nil {
+            return false
+        }
+        if gestureRecognizer === chromeTap || gestureRecognizer === textTap {
             // Noted before any other tap deselects things.
             hadSelectionAtTap = images.selectedID != nil || textBoxes.hasSelection
-            // Only a real finger tap shows or hides the toolbars.
-            if isPalmOrWritingHand(touch) { return false }
         }
+        // Only a real finger tap shows or hides the toolbars.
+        if gestureRecognizer === chromeTap, isPalmOrWritingHand(touch) { return false }
         return true
     }
 

@@ -42,11 +42,16 @@ final class TextBoxView: UIView {
     private let dragPan = UIPanGestureRecognizer()
     /// First tap selects, the next one starts typing.
     private let selectTap = UITapGestureRecognizer()
+    /// Edit, Copy and Delete, shown above a selected box.
+    private lazy var boxMenu = UIEditMenuInteraction(delegate: self)
     private var isEditingText = false
     private var frameAtGestureStart: CGRect = .zero
 
     var isSelected = false {
-        didSet { updateChrome() }
+        didSet {
+            updateChrome()
+            if !isSelected { boxMenu.dismissMenu() }
+        }
     }
     private var renderScale: CGFloat = 0
 
@@ -106,6 +111,7 @@ final class TextBoxView: UIView {
 
         selectTap.addTarget(self, action: #selector(handleSelectTap(_:)))
         addGestureRecognizer(selectTap)
+        addInteraction(boxMenu)
 
         updateChrome()
         fitHeight()
@@ -125,10 +131,16 @@ final class TextBoxView: UIView {
     @objc private func handleSelectTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, !isEditingText else { return }
         if isSelected {
+            boxMenu.dismissMenu()
             beginEditing(at: gesture.location(in: textView))
         } else {
             delegate?.textBoxViewDidRequestSelect(self)
         }
+    }
+
+    /// Shows Edit, Copy and Delete above the box.
+    func showMenu() {
+        boxMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: CGPoint(x: bounds.midX, y: 0)))
     }
 
     /// Boxes sit inside a zoomed container, so they're scaled like an image.
@@ -207,6 +219,9 @@ final class TextBoxView: UIView {
         // Only a selected box moves by dragging. While editing, a drag selects
         // text and the handle moves the box instead.
         dragPan.isEnabled = isSelected && !isEditingText
+        // While typing, taps belong to the text: placing the cursor,
+        // selecting a word, or tapping away a selection.
+        selectTap.isEnabled = !isEditingText
     }
 
     /// A light lift while the box is being dragged.
@@ -223,6 +238,7 @@ final class TextBoxView: UIView {
         switch gesture.state {
         case .began:
             frameAtGestureStart = frame
+            boxMenu.dismissMenu()
             setLifted(true)
         case .changed:
             let translation = gesture.translation(in: container)
@@ -297,6 +313,23 @@ extension TextBoxView: UITextViewDelegate {
             self.delegate?.textBoxViewDidRequestDelete(self)
         }
         return UIMenu(children: suggestedActions + [delete])
+    }
+}
+
+extension TextBoxView: UIEditMenuInteractionDelegate {
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        let edit = UIAction(title: "Edit", image: UIImage(systemName: "character.cursor.ibeam")) { [weak self] _ in
+            self?.beginEditing()
+        }
+        let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+            guard let self else { return }
+            UIPasteboard.general.string = self.textView.text
+        }
+        let delete = UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+            guard let self else { return }
+            self.delegate?.textBoxViewDidRequestDelete(self)
+        }
+        return UIMenu(children: [edit, copy, delete])
     }
 }
 
@@ -518,7 +551,10 @@ final class TextBoxCoordinator: TextBoxViewDelegate {
     func removeBox(id: UUID, undoable: Bool) {
         guard let box = views[id]?.model ?? hooks.lookup(id), !box.isDeleted else { return }
         let snapshot = TextBoxSnapshot(box)
+        var wasEditing = false
         if let boxView = views.removeValue(forKey: id) {
+            if selectedView === boxView { selectedView = nil }
+            wasEditing = boxView.textView.isFirstResponder
             boxView.textView.resignFirstResponder()
             boxView.removeFromSuperview()
         }
@@ -529,6 +565,17 @@ final class TextBoxCoordinator: TextBoxViewDelegate {
             }
         }
         hooks.contentChanged()
+        // The box is already gone when its typing ends, so the page doesn't
+        // hear about it there: give it the focus (and the pen palette) back.
+        if wasEditing { hooks.editingEnded() }
+    }
+
+    /// Deletes the selected box (the Delete key). Returns whether there was one.
+    @discardableResult
+    func deleteSelected() -> Bool {
+        guard let boxView = selectedView, editingBox == nil else { return false }
+        textBoxViewDidRequestDelete(boxView)
+        return true
     }
 
     private func restore(_ snapshot: TextBoxSnapshot) {
@@ -575,6 +622,9 @@ final class TextBoxCoordinator: TextBoxViewDelegate {
     }
 
     func textBoxViewDidEndEditing(_ boxView: TextBoxView) {
+        // Finished typing leaves nothing selected, so the next tap on the
+        // page isn't spent deselecting it.
+        if selectedView === boxView { selectedView = nil }
         guard views[boxView.boxID] === boxView else { return }
         if boxView.isEmpty {
             let wasNew = newEmptyBoxes.remove(boxView.boxID) != nil
@@ -602,6 +652,7 @@ final class TextBoxCoordinator: TextBoxViewDelegate {
         editingBox?.textView.resignFirstResponder()
         boxView.isSelected = true
         selectedView = boxView
+        boxView.showMenu()
     }
 
     func textBoxViewDidRequestDelete(_ boxView: TextBoxView) {
