@@ -1300,14 +1300,22 @@ extension NotebookCanvasController: PalPage {
         let visible = visibleArea
         // Without handwriting to match, a size that reads well on screen.
         let style = PalInkReading.style(of: canvasView.drawing, fallbackHeight: 20 / max(canvasView.zoomScale, 0.05))
-        let height = min(max(letterHeight ?? style.letterHeight, 6), 200)
+        // Never so small it's hard to read on screen.
+        let height = min(max(letterHeight ?? style.letterHeight, readableLetterHeight, 6), 200)
         var maxWidth = max(min(visible.width * 0.45, height * 40), height * 10)
         // Pages mode: no wider than a sheet, less its margins.
         if sheets != nil { maxWidth = min(maxWidth, NotebookSheets.sheetSize.width - 48) }
         let size = PalInk.measure(text, letterHeight: height, maxWidth: maxWidth)
         let area = CGSize(width: size.width + 8, height: size.height + 8)
-        let spot = origin.map { onPaper(CGRect(origin: $0, size: area), inset: 12).origin }
+        var spot = origin.map { onPaper(CGRect(origin: $0, size: area), inset: 12).origin }
             ?? freeSpot(for: area, in: place)
+        if origin != nil {
+            // A spot she picked can land on writing that's there: the
+            // nearest clear one instead.
+            let wanted = CGRect(origin: spot, size: area)
+            let clearance = PalClearance(strokes: canvasView.drawing.strokes, boxes: itemFrames, near: wanted.insetBy(dx: -height * 8, dy: -height * 8))
+            spot = onPaper(clearance.clearSpot(for: wanted, step: height * 0.5, rings: 10, margin: -2), inset: 12).origin
+        }
         let writing = PalInk.handwriting(
             text,
             origin: spot,
@@ -1343,9 +1351,9 @@ extension NotebookCanvasController: PalPage {
             strokes,
             in: CGRect(origin: spot, size: size),
             color: color ?? style.color,
-            penWidth: penWidth ?? max(style.penWidth, 2),
+            penWidth: penWidth ?? max(style.penWidth, 2, 1.8 / max(canvasView.zoomScale, 0.05)),
             seed: UInt64.random(in: 1...UInt64.max)
-        ).labelled(labels, style: style, color: color ?? style.color)
+        ).labelled(labels, style: style, color: color ?? style.color, readable: readableLetterHeight, clearOf: canvasView.drawing.strokes, boxes: itemFrames)
         guard !sketch.strokes.isEmpty else {
             return ("There was nothing to draw. Give each stroke as pen commands (M 10 10 L 50 50) or as x y numbers.", true)
         }
@@ -1440,8 +1448,7 @@ extension NotebookCanvasController: PalPage {
         }
         let visible = visibleArea
         var taken = canvasView.drawing.strokes.map(\.renderBounds)
-        taken += textBoxes.allViews.map(\.frame)
-        taken += (page.images ?? []).filter { !$0.isDeleted }.map(\.frame)
+        taken += itemFrames
         taken += palPlaced
         let preferred = place.preferredSpot(for: size, besideGap: 20)
             ?? CGPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2)
@@ -1449,11 +1456,43 @@ extension NotebookCanvasController: PalPage {
         if let sheets {
             allowed = { sheets.isOnOneSheet($0, inset: 12) }
         }
-        var spot = PalSpot.find(for: size, preferred: preferred, visible: visible, taken: taken, below: contentBounds()?.maxY ?? preferred.y, allowed: allowed)
+        // A lesson goes on down the page, and the view follows it.
+        var spot = PalSpot.find(for: size, preferred: preferred, visible: visible, taken: taken, below: contentBounds()?.maxY ?? preferred.y,
+                                prefersScreen: place.under == nil, allowed: allowed)
         // With no free spot on the sheets around, the nearest place on paper.
         spot = onPaper(CGRect(origin: spot, size: size), inset: 12).origin
         palPlaced.append(CGRect(origin: spot, size: size))
         return spot
+    }
+
+    /// Where the page's typed notes and pictures are, in page points.
+    private var itemFrames: [CGRect] {
+        textBoxes.allViews.map(\.frame) + (page.images ?? []).filter { !$0.isDeleted }.map(\.frame)
+    }
+
+    /// How tall writing has to be, in page points, to read easily on
+    /// screen at this zoom.
+    private var readableLetterHeight: CGFloat {
+        12 / max(canvasView.zoomScale, 0.05)
+    }
+
+    func palFollow(_ area: CGRect, pageIndex: Int?) {
+        // Never while they're moving the page themselves.
+        guard view.window != nil, !canvasView.isTracking, !canvasView.isDragging, !canvasView.isDecelerating,
+              !canvasView.isZooming, !canvasView.isZoomBouncing else { return }
+        let target = canvasView.convert(area, from: textLayer)
+        let safe = canvasView.safeAreaInsets
+        // Clear of the toolbar at the top and the study pal near the bottom.
+        let comfortable = canvasView.bounds.inset(by: UIEdgeInsets(top: safe.top + 80, left: safe.left + 40, bottom: safe.bottom + 140, right: safe.right + 40))
+        let shift = PalFollow.shift(toShow: target, in: comfortable)
+        guard shift != .zero else { return }
+        let inset = canvasView.adjustedContentInset
+        let size = canvasView.contentSize
+        var offset = canvasView.contentOffset
+        offset.x = min(max(offset.x + shift.x, -inset.left), max(size.width - canvasView.bounds.width + inset.right, -inset.left))
+        offset.y = min(max(offset.y + shift.y, -inset.top), max(size.height - canvasView.bounds.height + inset.bottom, -inset.top))
+        canvasView.setContentOffset(offset, animated: true)
+        scheduleViewportSave()
     }
 
     /// How big a text box or image is, to keep it on paper as it moves.
