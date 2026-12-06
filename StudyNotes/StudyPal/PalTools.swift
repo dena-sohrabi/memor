@@ -44,6 +44,13 @@ enum PalTools {
         let circle: PalCircle?
         /// Shows options and waits for the pick.
         let offerChoices: (_ question: String, _ options: [PalChoice.Option]) async -> String
+        /// In a lesson (`PalLesson`): what it put on the page just before,
+        /// for this to go on the next line under it, lined up on its left
+        /// (or right, with `alignsRight`)…
+        var under: CGRect?
+        var alignsRight = false
+        /// …or to the right of it.
+        var beside: CGRect?
     }
 
     /// What a tool did, for her: text, or text and pictures.
@@ -221,6 +228,7 @@ enum PalTools {
         tools += PalAppTools.definitions()
         tools += PalMoreTools.definitions()
         tools += PalLearningTools.definitions()
+        tools.append(PalLesson.definition(canDraw: canDraw))
         if canDraw {
             let pictureWidth: [String: Any] = ["type": ["number", "null"], "description": "Width on the page, in page points, as big as you like; the height follows the picture's shape. Null for the usual size (400 points on its longer side)."]
             tools.append(function("add_image_from_web",
@@ -340,8 +348,11 @@ enum PalTools {
         guard let page = pageWithItems(name, input) ?? openPage(for: input) else {
             return .text(input["page"] is String ? "No open page is called that. The open pages are listed with their names at the top of the message." : "No notebook page or PDF is open right now.", isError: true)
         }
-        let place = placement(for: input, on: page, circle: context.circle)
+        let place = placement(for: input, on: page, context: context)
         let outcome = runOnPage(name, input, page: page, place: place)
+        // Her hand writes it out on the page before she goes on, so what
+        // she does next (a look to check it) sees it there.
+        if PalHand.shared.isWriting { await PalHand.shared.finished() }
         record(name, input, outcome, on: page, pageIndex: place.pageIndex)
         return outcome
     }
@@ -549,9 +560,9 @@ enum PalTools {
         guard let target = openPage(for: input), target.canAddImages else { return .text("No open notebook page or PDF to put the picture on.", isError: true) }
         guard let link = string(input["image_url"]), let url = URL(string: link) else { return .text("`image_url` must be a link.", isError: true) }
         let pageID = target.palPageID
-        let place = placement(for: input, on: target, circle: context.circle)
+        let place = placement(for: input, on: target, context: context)
         do {
-            let data = try await ImageDownloader.fetch(url)
+            let data = try await pictureData("add_image_from_web", input: input) { try await ImageDownloader.fetch(url) }
             let prepared = await Task.detached(priority: .userInitiated) { ImageImport.prepare(data, trimmingClearEdges: true) }.value
             guard let prepared else { return .text("That link isn't an image Memor can read. Try another.", isError: true) }
             // The page may have closed while it downloaded.
@@ -571,9 +582,12 @@ enum PalTools {
         guard let target = openPage(for: input), target.canAddImages else { return .text("No open notebook page or PDF to put the picture on.", isError: true) }
         guard let prompt = string(input["prompt"]), !prompt.isEmpty else { return .text("`prompt` must say what to draw.", isError: true) }
         let pageID = target.palPageID
-        let place = placement(for: input, on: target, circle: context.circle)
+        let place = placement(for: input, on: target, context: context)
+        let transparent = input["transparent_background"] as? Bool ?? false
         do {
-            let data = try await OpenAIClient.generateImage(prompt: prompt, transparent: input["transparent_background"] as? Bool ?? false)
+            let data = try await pictureData("draw_picture", input: input) {
+                try await OpenAIClient.generateImage(prompt: prompt, transparent: transparent)
+            }
             let prepared = await Task.detached(priority: .userInitiated) { ImageImport.prepare(data, trimmingClearEdges: true) }.value
             guard let prepared else { return .text("The picture came back in a form Memor can't read. Try again.", isError: true) }
             guard let page = PalWorkspace.shared.page(id: pageID),
@@ -588,6 +602,57 @@ enum PalTools {
         } catch {
             return .text("Couldn't draw it: \(error.localizedDescription)", isError: true)
         }
+    }
+
+    // MARK: Pictures ahead of time
+
+    /// Pictures a lesson started on the moment their step came in, by what
+    /// was asked for, so they're ready (or nearly) when the step plays.
+    private static var prefetched: [String: Task<Data, Error>] = [:]
+
+    /// What a picture is known by: the tool, and what it asks for.
+    private static func pictureKey(_ name: String, input: [String: Any]) -> String? {
+        switch name {
+        case "draw_picture":
+            guard let prompt = string(input["prompt"]), !prompt.isEmpty else { return nil }
+            return "draw \(input["transparent_background"] as? Bool ?? false) \(prompt)"
+        case "add_image_from_web":
+            guard let link = string(input["image_url"]), !link.isEmpty else { return nil }
+            return "web \(link)"
+        default:
+            return nil
+        }
+    }
+
+    /// Starts getting a lesson's picture now: drawing it, or downloading it.
+    static func prefetchPicture(_ name: String, input: [String: Any]) {
+        guard let key = pictureKey(name, input: input), prefetched[key] == nil else { return }
+        switch name {
+        case "draw_picture":
+            guard let prompt = string(input["prompt"]) else { return }
+            let transparent = input["transparent_background"] as? Bool ?? false
+            prefetched[key] = Task { try await OpenAIClient.generateImage(prompt: prompt, transparent: transparent) }
+        case "add_image_from_web":
+            guard let url = string(input["image_url"]).flatMap({ URL(string: $0) }) else { return }
+            prefetched[key] = Task { try await ImageDownloader.fetch(url) }
+        default:
+            break
+        }
+    }
+
+    /// Lets go of pictures fetched ahead that no step will use now (the
+    /// lesson stopped).
+    static func forgetPrefetchedPictures() {
+        for task in prefetched.values { task.cancel() }
+        prefetched = [:]
+    }
+
+    /// A picture's data: the one fetched ahead for it, or else `fetch`.
+    private static func pictureData(_ name: String, input: [String: Any], fetch: () async throws -> Data) async throws -> Data {
+        if let key = pictureKey(name, input: input), let early = prefetched.removeValue(forKey: key) {
+            return try await early.value
+        }
+        return try await fetch()
     }
 
     /// Copies an area of a PDF page onto a notebook page, as an exact
@@ -608,7 +673,7 @@ enum PalTools {
         }
         let region = CGRect(x: x, y: y, width: width, height: height)
         let pageID = target.palPageID
-        let place = placement(for: input, on: target, circle: context.circle)
+        let place = placement(for: input, on: target, context: context)
         let rendered = await Task.detached(priority: .userInitiated) {
             renderClip(of: PDFFiles.localURL(id: source.id, fileName: source.fileName), pageIndex: pageNumber - 1, area: region)
         }.value
@@ -787,13 +852,21 @@ enum PalTools {
     }
 
     /// Which PDF page, and what to put things beside: what they circled,
-    /// when it's on this page.
-    private static func placement(for input: [String: Any], on page: PalPage, circle: PalCircle?) -> PalPlace {
-        let circle = circle?.pageID == page.palPageID ? circle : nil
+    /// when it's on this page. In a lesson, under (or beside) what it put
+    /// on the page just before.
+    private static func placement(for input: [String: Any], on page: PalPage, context: Context) -> PalPlace {
+        let circle = context.circle?.pageID == page.palPageID ? context.circle : nil
         var pageIndex = number(input["pdf_page"]).map { Int($0) - 1 }
         if pageIndex == nil { pageIndex = circle?.pageIndex }
         let isSamePage = page.palKind == .notebook || circle?.pageIndex == pageIndex
-        return PalPlace(pageIndex: page.palKind == .pdf ? pageIndex : nil, near: isSamePage ? circle?.rect : nil)
+        var place = PalPlace(pageIndex: page.palKind == .pdf ? pageIndex : nil, near: isSamePage ? circle?.rect : nil)
+        if let beside = context.beside {
+            place.near = beside
+        } else if let under = context.under {
+            place.under = under
+            place.alignsRight = context.alignsRight
+        }
+        return place
     }
 
     private static func string(_ value: Any?) -> String? {

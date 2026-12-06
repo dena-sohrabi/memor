@@ -407,6 +407,8 @@ final class NotebookCanvasController: UIViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        // What the study pal is still writing goes on the page, to be saved.
+        PalHand.shared.finish(on: canvasView)
         saveNow()
     }
 
@@ -414,6 +416,7 @@ final class NotebookCanvasController: UIViewController {
     /// typing, saves, and clears the window's undo steps, which point at
     /// this page's canvas and boxes.
     func prepareToLeave() {
+        PalHand.shared.finish(on: canvasView)
         isLeaving = true
         PalWorkspace.shared.unregister(self)
         view.endEditing(true)
@@ -424,6 +427,7 @@ final class NotebookCanvasController: UIViewController {
     /// Called when SwiftUI removes this page's canvas: switching pages,
     /// going back to the grid, or closing the window.
     func tearDown() {
+        PalHand.shared.finish(on: canvasView)
         isLeaving = true
         PalWorkspace.shared.unregister(self)
         if askLasso.isActive { Pal.shared.stopCircling() }
@@ -1285,7 +1289,7 @@ extension NotebookCanvasController: PalPage {
             context: nil
         )
         let size = CGSize(width: style.width, height: ceil(measured.height) + 24)
-        let spot = origin ?? freeSpot(for: size, near: place.near)
+        let spot = origin ?? freeSpot(for: size, in: place)
         return textBoxes.insertBox(at: spot, width: style.width, text: text, font: style.font, color: color ?? style.color)
     }
 
@@ -1303,7 +1307,7 @@ extension NotebookCanvasController: PalPage {
         let size = PalInk.measure(text, letterHeight: height, maxWidth: maxWidth)
         let area = CGSize(width: size.width + 8, height: size.height + 8)
         let spot = origin.map { onPaper(CGRect(origin: $0, size: area), inset: 12).origin }
-            ?? freeSpot(for: area, near: place.near)
+            ?? freeSpot(for: area, in: place)
         let writing = PalInk.handwriting(
             text,
             origin: spot,
@@ -1334,7 +1338,7 @@ extension NotebookCanvasController: PalPage {
         let style = PalInkReading.style(of: canvasView.drawing, fallbackHeight: 20 / max(canvasView.zoomScale, 0.05))
         let area = CGSize(width: size.width + 8, height: size.height + 8)
         let spot = origin.map { onPaper(CGRect(origin: $0, size: area), inset: 12).origin }
-            ?? freeSpot(for: area, near: place.near)
+            ?? freeSpot(for: area, in: place)
         let sketch = PalInk.sketch(
             strokes,
             in: CGRect(origin: spot, size: size),
@@ -1416,7 +1420,7 @@ extension NotebookCanvasController: PalPage {
             size = CGSize(width: size.width * scale, height: size.height * scale)
         }
         let spot = origin.map { onPaper(CGRect(origin: $0, size: size), inset: 12).origin }
-            ?? freeSpot(for: size, near: place.near)
+            ?? freeSpot(for: size, in: place)
         let frame = CGRect(origin: spot, size: size)
         return (images.add(image, frame: frame), frame)
     }
@@ -1425,8 +1429,11 @@ extension NotebookCanvasController: PalPage {
     /// corner: a free spot that covers no ink, text or image.
     /// - With an area circled: as close as it can to just right of it.
     /// - Otherwise: as close as it can to the middle of the screen.
+    /// - In a lesson, after the first thing: on the next line under the
+    ///   last one (`PalPlace.under`).
     /// - In Pages mode, always on one sheet of paper.
-    private func freeSpot(for size: CGSize, near: CGRect?) -> CGPoint {
+    private func freeSpot(for size: CGSize, in place: PalPlace) -> CGPoint {
+        let near = place.near
         if near != palPlacedNear {
             palPlacedNear = near
             palPlaced = []
@@ -1436,7 +1443,7 @@ extension NotebookCanvasController: PalPage {
         taken += textBoxes.allViews.map(\.frame)
         taken += (page.images ?? []).filter { !$0.isDeleted }.map(\.frame)
         taken += palPlaced
-        let preferred = near.map { CGPoint(x: $0.maxX + 20, y: $0.minY) }
+        let preferred = place.preferredSpot(for: size, besideGap: 20)
             ?? CGPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2)
         var allowed: ((CGRect) -> Bool)?
         if let sheets {

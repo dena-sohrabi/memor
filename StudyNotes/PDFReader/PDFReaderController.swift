@@ -200,6 +200,8 @@ final class PDFReaderController: UIViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        // What the study pal is still writing goes on its page, to be saved.
+        for overlay in overlays.values { PalHand.shared.finish(on: overlay.canvasView) }
         saveNow()
     }
 
@@ -641,6 +643,7 @@ extension PDFReaderController: @preconcurrency PDFPageOverlayViewProvider {
 
     func pdfView(_ pdfView: PDFView, willEndDisplayingOverlayView overlayView: UIView, for page: PDFPage) {
         guard let overlay = overlayView as? PageOverlayView else { return }
+        PalHand.shared.finish(on: overlay.canvasView)
         if dirtyInkPages.remove(overlay.pageIndex) != nil, isModelAlive {
             writeInk(from: overlay)
             scheduleSave()
@@ -1204,8 +1207,10 @@ extension PDFReaderController: PalPage {
     /// Where to put something new on a page, as its top-left corner: as
     /// close as it can to just right of what was circled (or the top of
     /// the page), covering none of the PDF's text, the ink, the notes or
-    /// the pictures.
-    private func freeSpot(for size: CGSize, on index: Int, near: CGRect?) -> CGPoint {
+    /// the pictures. In a lesson, after the first thing, on the next line
+    /// under the last one (`PalPlace.under`).
+    private func freeSpot(for size: CGSize, on index: Int, in place: PalPlace) -> CGPoint {
+        let near = place.near
         if near != palPlacedNear {
             palPlacedNear = near
             palPlaced = []
@@ -1217,7 +1222,7 @@ extension PDFReaderController: PalPage {
             .map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: textBoxes.height(of: $0.id)) }
         taken += images.frames(on: index)
         taken += palPlaced
-        let preferred = near.map { CGPoint(x: $0.maxX + 12, y: $0.minY) } ?? CGPoint(x: 40, y: 60)
+        let preferred = place.preferredSpot(for: size, besideGap: 12) ?? CGPoint(x: 40, y: 60)
         let spot = PalSpot.find(for: size, preferred: preferred, visible: page, taken: taken, below: page.maxY - size.height - 8)
         let kept = clamped(spot, size: size, on: index)
         palPlaced.append(CGRect(origin: kept, size: size))
@@ -1235,7 +1240,7 @@ extension PDFReaderController: PalPage {
             context: nil
         )
         let size = CGSize(width: width, height: ceil(measured.height) + 24)
-        let spot = origin.map { clamped($0, size: size, on: index) } ?? freeSpot(for: size, on: index, near: place.near)
+        let spot = origin.map { clamped($0, size: size, on: index) } ?? freeSpot(for: size, on: index, in: place)
         return textBoxes.insertBox(at: spot, width: width, text: text, pageIndex: index, color: color ?? .black)
     }
 
@@ -1258,7 +1263,7 @@ extension PDFReaderController: PalPage {
         let room = page.insetBy(dx: 8, dy: 8)
         let shrink = min(1, room.width / max(size.width, 1), room.height / max(size.height, 1))
         size = CGSize(width: max(size.width * shrink, 16), height: max(size.height * shrink, 16))
-        let spot = origin.map { clamped($0, size: size, on: index) } ?? freeSpot(for: size, on: index, near: place.near)
+        let spot = origin.map { clamped($0, size: size, on: index) } ?? freeSpot(for: size, on: index, in: place)
         let frame = PDFImageCoordinator.kept(CGRect(origin: spot, size: size), within: page)
         return (images.add(image, frame: frame, pageIndex: index), frame)
     }
@@ -1285,7 +1290,7 @@ extension PDFReaderController: PalPage {
         } else {
             let width = max(min(page.width * 0.4, height * 40), height * 8)
             let size = PalInk.measure(text, letterHeight: height, maxWidth: width)
-            spot = origin ?? freeSpot(for: CGSize(width: size.width + 6, height: size.height + 6), on: index, near: place.near)
+            spot = origin ?? freeSpot(for: CGSize(width: size.width + 6, height: size.height + 6), on: index, in: place)
             maxWidth = width
         }
         let writing = PalInk.handwriting(
@@ -1399,7 +1404,7 @@ extension PDFReaderController: PalPage {
         }
         let style = PalInkReading.style(of: overlay.canvasView.drawing, fallbackHeight: 10)
         let area = CGSize(width: size.width + 6, height: size.height + 6)
-        let spot = origin.map { clamped($0, size: area, on: index) } ?? freeSpot(for: area, on: index, near: place.near)
+        let spot = origin.map { clamped($0, size: area, on: index) } ?? freeSpot(for: area, on: index, in: place)
         let sketch = PalInk.sketch(
             strokes,
             in: CGRect(origin: spot, size: size),

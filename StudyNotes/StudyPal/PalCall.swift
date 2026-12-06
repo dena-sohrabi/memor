@@ -221,11 +221,40 @@ final class PalCall {
         guard state == .live else { return }
         lastActivity = .now
         for piece in Self.pieces(of: Self.spoken(markdown)) {
+            // Persian is asked for in Persian, with its accent named:
+            // asked in English, it can come out in English or sound foreign.
+            let ask = StudyPalSpeaker.isPersian(piece)
+                ? "همین حالا این را گرم و با صدای خودت به او بگو، به فارسیِ ایران با لهجه‌ی تهرانی، و معنی‌اش و همه‌ی اصطلاح‌ها، اسم‌ها و عددهایش را دقیقاً نگه دار: "
+                : "Say this to them now, warmly and in your own voice, keeping its meaning and every term, name and number exactly: "
             send([
                 "type": "session.instructions.append",
                 "delegation_id": NSNull(),
-                "content": "Say this to them now, warmly and in your own voice, keeping its meaning and every term, name and number exactly: " + piece,
+                "content": ask + piece,
             ])
+        }
+    }
+
+    /// Returns once she's said what she was just given (a lesson's line,
+    /// `PalLesson`): her voice started, then stayed quiet for a moment. If
+    /// it doesn't start within a few seconds, or the call ends, it stops
+    /// waiting.
+    func finishedSaying() async {
+        let started = ContinuousClock.now
+        var quietSince: ContinuousClock.Instant?
+        var hasStarted = false
+        while state == .live, ContinuousClock.now - started < .seconds(60) {
+            if isTalking {
+                hasStarted = true
+                quietSince = nil
+            } else if hasStarted {
+                let quiet = quietSince ?? .now
+                quietSince = quiet
+                // A breath between sentences isn't the end.
+                if ContinuousClock.now - quiet >= .milliseconds(500) { return }
+            } else if ContinuousClock.now - started > .seconds(8) {
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(100))
         }
     }
 
@@ -532,7 +561,7 @@ final class PalCall {
             Never talk while they're talking, and never cut in. Students pause mid-sentence to think: wait until they've clearly finished. No fillers or backchannels ("mm-hmm", "right", "I see"). If they start talking while you're speaking, stop and listen.
 
             # How you sound
-            Softly and warmly, gently and a little playfully, at a relaxed pace, like a kind friend sitting next to them. Keep it short: one to three sentences. Speak English unless they speak another language to you.
+            Softly and warmly, gently and a little playfully, at a relaxed pace, like a kind friend sitting next to them. Keep it short: one to three sentences. Speak English unless they speak another language to you. When you speak Persian, speak Iranian Persian (Farsi) with a natural Tehran accent, not Dari, and say the mind's Persian answers in Persian.
             """
         if StudyPalCharacter.name == nil {
             text += "\n\nYou don't have a name yet: it's theirs to give."

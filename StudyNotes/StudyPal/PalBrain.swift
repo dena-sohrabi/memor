@@ -182,6 +182,46 @@ final class PalBrain {
     /// She stopped writing to use her tools, with her reply so far, so a
     /// line like "Drawing it now." can be said before the tools run.
     @ObservationIgnored var onPause: ((_ text: String) -> Void)?
+    /// Says one line of a lesson (`PalLesson`): out loud, in the call, or
+    /// not at all (Chat mode, where it shows with her reply). Gets her
+    /// reply as read out so far too. Returns once the line has been said,
+    /// and whether it was.
+    @ObservationIgnored var onLessonLine: (@MainActor (_ line: String, _ voicedSoFar: String) async -> Bool)?
+
+    /// Her reply in this turn as it's put together: what came before this
+    /// response (as shown, and as read out), this response's text so far,
+    /// and the lines of a lesson shown during it. A lesson says its own
+    /// lines as it plays them, so they're shown but aren't in the reply as
+    /// read out (`onReply` and `onPause` get that).
+    private struct ReplyParts {
+        var shown = ""
+        var voiced = ""
+        var text = ""
+        var lessonLines: [String] = []
+
+        var shownReply: String { Self.joined([shown, text] + lessonLines) }
+        var voicedReply: String { Self.joined([voiced, text]) }
+
+        /// Keeps this response's text and lines as they are, for the next.
+        mutating func fold() {
+            shown = shownReply
+            voiced = voicedReply
+            text = ""
+            lessonLines = []
+        }
+
+        private static func joined(_ parts: [String]) -> String {
+            parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        }
+    }
+
+    @ObservationIgnored private var replyParts = ReplyParts()
+    /// Lessons in the turn that's running (her `teach` tool), by the tool
+    /// call's id. Each starts while its input is still coming in.
+    @ObservationIgnored private var lessons: [String: PalLesson] = [:]
+    /// The turn's tool context and reply, for lessons that start mid-answer.
+    @ObservationIgnored private var turnContext: PalTools.Context?
+    @ObservationIgnored private var turnReplyID: Message.ID?
 
     /// What stays the same for a whole talk.
     private struct Talk {
@@ -309,9 +349,12 @@ final class PalBrain {
         }
     }
 
-    /// Stops her answer.
+    /// Stops her answer. A lesson stops after the step it's on, and what
+    /// she's writing goes on the page at once.
     func cancel() {
         resolveChoice("They stopped you before choosing.")
+        for lesson in lessons.values { lesson.stop() }
+        PalHand.shared.finishAll()
         task?.cancel()
     }
 
@@ -333,6 +376,7 @@ final class PalBrain {
     func startNewTalk() {
         rememberTalk()
         resolveChoice("They started a new topic.")
+        endLessons()
         task?.cancel()
         task = nil
         turnID = UUID()
@@ -522,27 +566,39 @@ final class PalBrain {
                 checkInStart = nil
                 status = nil
                 task = nil
+                endLessons()
+                turnContext = nil
+                turnReplyID = nil
             }
         }
         let context = PalTools.Context(circle: circle) { [weak self] question, options in
             await self?.offerChoices(question: question, options: options) ?? "They closed the options."
         }
-        var earlier = ""
+        replyParts = ReplyParts()
+        turnContext = context
+        turnReplyID = replyID
         /// Where the history is complete: after your message, or after the
         /// last tool results.
         var settled = historyCount
         while true {
+            // What she wrote and taught before this response stays as it is.
+            replyParts.fold()
             let round: Round
             do {
                 round = try await respond(effort: effort, turn: token) { [weak self] text in
-                    self?.setReply(Self.joined(earlier, text), id: replyID)
+                    self?.replyParts.text = text
+                    self?.showReply(id: replyID)
                 }
             } catch {
                 guard turnID == token else { return }
                 if Task.isCancelled || error is CancellationError {
                     stop(replyID: replyID, settled: settled, historyCount: historyCount, before: before)
                 } else {
-                    fail(error.localizedDescription, replyID: replyID, settled: settled, historyCount: historyCount, before: before, retry: retry)
+                    // A lesson that played steps did something, even though
+                    // the answer it was in didn't finish.
+                    let taught = lessonsTaught
+                    endLessons()
+                    fail(error.localizedDescription, replyID: replyID, settled: settled, historyCount: historyCount, before: before, retry: retry, didSomething: taught)
                 }
                 return
             }
@@ -552,10 +608,17 @@ final class PalBrain {
                 return
             }
             history.append(contentsOf: round.items)
-            earlier = reply(replyID)
+            // A lesson the response didn't keep (a fallback dropped its
+            // call) stops where it is.
+            let callIDs = Set(round.calls.map(\.id))
+            for (id, lesson) in lessons where !callIDs.contains(id) {
+                lesson.stop()
+                lessons[id] = nil
+            }
             if let note = round.note {
-                setReply(Self.joined(earlier, note), id: replyID)
-                earlier = reply(replyID)
+                replyParts.fold()
+                replyParts.text = note
+                showReply(id: replyID)
             }
 
             // No cap on steps: she keeps going until she's done, or you stop her.
@@ -574,7 +637,13 @@ final class PalBrain {
                 }
                 status = PalTools.status(for: call.name)
                 let outcome: PalTools.Outcome
-                if let invalid = call.invalid {
+                if call.name == PalLesson.toolName,
+                   let lesson = lessons[call.id] ?? (call.invalid == nil ? lesson(for: call.id) : nil) {
+                    // Usually already playing, since its first step came in.
+                    lesson.finish(arguments: call.invalid ?? call.arguments)
+                    outcome = await lesson.result()
+                    lessons[call.id] = nil
+                } else if let invalid = call.invalid {
                     outcome = .text("INVALID_JSON: \(invalid.prefix(500)). Send the call again with valid JSON.", isError: true)
                 } else {
                     outcome = await PalTools.run(name: call.name, arguments: call.arguments, context: context)
@@ -597,8 +666,51 @@ final class PalBrain {
             return
         }
         finishedReplies += 1
-        onReply?(reply(replyID), true)
+        onReply?(replyParts.voicedReply, true)
         if messages.count - rememberedCount >= 12 { rememberTalk() }
+    }
+
+    // MARK: Lessons
+
+    /// The lesson for a `teach` call, started now if it hasn't been (its
+    /// input may still be coming in). Its lines show with her reply, and
+    /// `onLessonLine` says them.
+    private func lesson(for callID: String) -> PalLesson? {
+        if let lesson = lessons[callID] { return lesson }
+        guard let context = turnContext, let replyID = turnReplyID else { return nil }
+        let token = turnID
+        let voice = PalLesson.Voice(
+            show: { [weak self] line in
+                guard let self, self.turnID == token else { return }
+                self.replyParts.lessonLines.append(line)
+                self.showReply(id: replyID, voicedChanged: false)
+            },
+            say: { [weak self] line in
+                guard let self, self.turnID == token, let onLessonLine = self.onLessonLine else { return false }
+                return await onLessonLine(line, self.replyParts.voicedReply)
+            },
+            activity: { [weak self] activity in
+                guard let self, self.turnID == token else { return }
+                self.status = activity
+            }
+        )
+        let lesson = PalLesson(context: context, voice: voice)
+        lessons[callID] = lesson
+        return lesson
+    }
+
+    /// Some lesson in this response already played a step on the page.
+    private var lessonsTaught: Bool {
+        lessons.values.contains { $0.hasStarted }
+    }
+
+    /// Stops every lesson that's going, and puts what she's writing on the
+    /// page at once.
+    private func endLessons() {
+        guard !lessons.isEmpty else { return }
+        for lesson in lessons.values { lesson.stop() }
+        lessons = [:]
+        PalHand.shared.finishAll()
     }
 
     /// She stayed quiet at a check-in. If she didn't touch a page either,
@@ -683,14 +795,23 @@ final class PalBrain {
         var items: [Int: [String: Any]] = [:]
         var final: [String: Any]?
         var text = ""
+        /// Output items that are lessons, with their call ids and input so
+        /// far: they start playing while their input streams in.
+        var lessonItems: [Int: String] = [:]
+        var lessonInputs: [Int: String] = [:]
         try await OpenAIClient.streamResponse(body: body, for: .brain, turn: turn) { [weak self] event in
             switch event["type"] as? String {
             case "response.output_item.added":
                 guard let item = event["item"] as? [String: Any] else { return }
                 switch item["type"] as? String {
                 case "function_call":
-                    self?.status = PalTools.status(for: item["name"] as? String ?? "")
+                    let name = item["name"] as? String ?? ""
+                    self?.status = PalTools.status(for: name)
                     self?.pausedForTools()
+                    if name == PalLesson.toolName, let id = item["call_id"] as? String, let index = event["output_index"] as? Int {
+                        lessonItems[index] = id
+                        _ = self?.lesson(for: id)
+                    }
                 case "web_search_call":
                     self?.status = PalTools.status(for: "web_search")
                     self?.pausedForTools()
@@ -708,6 +829,14 @@ final class PalBrain {
                 text += delta
                 self?.status = nil
                 onText(text)
+            case "response.function_call_arguments.delta":
+                guard let index = event["output_index"] as? Int, let id = lessonItems[index],
+                      let delta = event["delta"] as? String else { return }
+                lessonInputs[index, default: ""] += delta
+                self?.lessons[id]?.feed(lessonInputs[index] ?? "")
+            case "response.function_call_arguments.done":
+                guard let index = event["output_index"] as? Int, let id = lessonItems[index] else { return }
+                self?.lessons[id]?.finish(arguments: event["arguments"] as? String ?? lessonInputs[index] ?? "")
             case "response.output_item.done":
                 if let index = event["output_index"] as? Int, let item = event["item"] as? [String: Any] {
                     items[index] = item
@@ -779,6 +908,9 @@ final class PalBrain {
         }
         var blocks: [Int: [String: Any]] = [:]
         var partialInputs: [Int: String] = [:]
+        /// Blocks that are lessons, with their call ids: they start playing
+        /// while their input streams in.
+        var lessonBlocks: [Int: String] = [:]
         var stopReason: String?
         try await ClaudeClient.stream(body: body, for: .brain, turn: turn) { [weak self] event in
             switch event["type"] as? String {
@@ -787,8 +919,13 @@ final class PalBrain {
                 blocks[index] = block
                 switch block["type"] as? String {
                 case "tool_use", "server_tool_use":
-                    self?.status = PalTools.status(for: block["name"] as? String ?? "")
+                    let name = block["name"] as? String ?? ""
+                    self?.status = PalTools.status(for: name)
                     self?.pausedForTools()
+                    if name == PalLesson.toolName, let id = block["id"] as? String {
+                        lessonBlocks[index] = id
+                        _ = self?.lesson(for: id)
+                    }
                 case "text": self?.status = nil
                 default: break
                 }
@@ -815,12 +952,18 @@ final class PalBrain {
                     }
                 case "input_json_delta":
                     partialInputs[index, default: ""] += delta["partial_json"] as? String ?? ""
+                    if let id = lessonBlocks[index], let json = partialInputs[index] {
+                        self?.lessons[id]?.feed(json)
+                    }
                 default:
                     break
                 }
             case "content_block_stop":
                 // Tool inputs arrive as JSON fragments; parse them once complete.
                 guard let index = event["index"] as? Int, let json = partialInputs.removeValue(forKey: index) else { return }
+                if let id = lessonBlocks[index] {
+                    self?.lessons[id]?.finish(arguments: json)
+                }
                 if let input = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] {
                     blocks[index]?["input"] = input
                 } else if !json.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -973,26 +1116,26 @@ final class PalBrain {
         messages.first { $0.id == id }?.text ?? ""
     }
 
-    private func setReply(_ text: String, id: Message.ID) {
+    /// Shows her reply as it is now (with any lesson's lines), and hands it
+    /// on as it's read out. `voicedChanged` false: only a lesson's line was
+    /// added, which the lesson says itself.
+    private func showReply(id: Message.ID, voicedChanged: Bool = true) {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
-        messages[index].text = text
-        onReply?(text, false)
+        messages[index].text = replyParts.shownReply
+        if voicedChanged { onReply?(replyParts.voicedReply, false) }
     }
 
     /// She stopped writing to use a tool: what she wrote so far can be
     /// said now, rather than after the tool, which can take a minute.
     private func pausedForTools() {
         guard isWorking, let last = messages.last, last.role == .pal else { return }
-        onPause?(last.text)
-    }
-
-    private static func joined(_ earlier: String, _ text: String) -> String {
-        [earlier, text].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        onPause?(replyParts.voicedReply)
     }
 
     /// You stopped her: the history keeps what she finished (your message
     /// and any tools she'd run), and what she'd said so far stays on screen.
     private func stop(replyID: Message.ID, settled: Int, historyCount: Int, before: Talk) {
+        endLessons()
         if history.count > settled { history.removeSubrange(settled...) }
         if settled == historyCount {
             // Nothing she did is kept: your message goes too.
@@ -1019,13 +1162,15 @@ final class PalBrain {
                 messages[index].text += " …"
             }
         }
-        onReply?(reply(replyID), true)
+        let kept = messages.contains { $0.id == replyID }
+        onReply?(kept ? replyParts.voicedReply + " …" : "", true)
     }
 
     /// Something went wrong. If she hadn't done anything yet, Try Again
-    /// sends your message again; if she had, what she did is kept and you
-    /// can ask her to go on (so nothing is done twice).
-    private func fail(_ message: String, replyID: Message.ID, settled: Int, historyCount: Int, before: Talk, retry: Retry) {
+    /// sends your message again; if she had (`didSomething`: a lesson
+    /// already played some of its steps), what she did is kept and you can
+    /// ask her to go on, so nothing is done twice.
+    private func fail(_ message: String, replyID: Message.ID, settled: Int, historyCount: Int, before: Talk, retry: Retry, didSomething: Bool = false) {
         if retry.checkIn {
             // Nobody asked, so nobody sees it fail: what she finished stays.
             if history.count > settled { history.removeSubrange(settled...) }
@@ -1038,7 +1183,7 @@ final class PalBrain {
             return
         }
         if history.count > settled { history.removeSubrange(settled...) }
-        if settled == historyCount {
+        if settled == historyCount, !didSomething {
             if history.count > historyCount { history.removeSubrange(historyCount...) }
             talk.seen = before.seen
             talk.userTurns = before.userTurns

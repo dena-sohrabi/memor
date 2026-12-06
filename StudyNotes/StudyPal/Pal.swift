@@ -102,6 +102,10 @@ final class Pal {
     @ObservationIgnored private var speaksReply = false
     /// The reply being written is said in the call.
     @ObservationIgnored private var callReply: CallReply?
+    /// In a call, how much of the reply (as read out) came before a lesson
+    /// whose lines the call said as it played: only what comes after is
+    /// said at the end.
+    @ObservationIgnored private var callLessonMark: Int?
     /// Sent while she was still answering: it goes once she's stopped.
     @ObservationIgnored private var queued: Outgoing?
     /// The message she's answering now.
@@ -120,10 +124,17 @@ final class Pal {
             }
             if isComplete { self.inFlight = nil }
             if let reply = self.callReply {
-                // In a call, the whole answer goes at once, to be said.
+                // In a call, the whole answer goes at once, to be said
+                // (after a lesson, only what she wrote after it).
                 if isComplete {
                     self.callReply = nil
-                    self.finishInCall(text, reply)
+                    let mark = self.callLessonMark
+                    self.callLessonMark = nil
+                    if let mark {
+                        self.finishInCall(String(text.dropFirst(mark)), reply, afterLesson: true)
+                    } else {
+                        self.finishInCall(text, reply)
+                    }
                 }
             } else if self.speaksReply {
                 self.speaker.feed(text, isComplete: isComplete)
@@ -147,6 +158,30 @@ final class Pal {
             }
             guard self.speaksReply else { return }
             self.speaker.feed(text, isComplete: false, isPausing: true)
+        }
+        // A lesson's lines, one at a time, as she writes: said out loud in
+        // Voice mode, said in the call in a call, and only shown in Chat.
+        brain.onLessonLine = { [weak self] line, voicedSoFar in
+            guard let self else { return false }
+            if let reply = self.callReply, self.call.isOn {
+                if self.callLessonMark == nil { self.callLessonMark = voicedSoFar.count }
+                switch reply {
+                case .delegation(let id): self.call.answer(line, for: id)
+                case .say: self.call.say(line)
+                }
+                await self.call.finishedSaying()
+                return true
+            }
+            // A check-in is said out loud once she decides to say something.
+            if self.inFlight?.checkIn == true, !self.speaksReply, self.callReply == nil,
+               self.isVoiceMode, self.speaker.isAvailable {
+                self.speaksReply = true
+                self.speaker.begin(answering: "")
+            }
+            guard self.speaksReply else { return false }
+            self.speaker.sayLine(line)
+            await self.speaker.finishedSaying()
+            return true
         }
         listener.onHeard = { [weak self] text in
             self?.send(text, spoken: true)
@@ -231,6 +266,7 @@ final class Pal {
             speaksReply = isVoiceMode && speaker.isAvailable
             if speaksReply { speaker.begin(answering: "") }
         }
+        callLessonMark = nil
         brain.retry()
     }
 
@@ -265,6 +301,7 @@ final class Pal {
             }
         }
         inFlight = message
+        callLessonMark = nil
         brain.send(message.text, circle: message.circle, spoken: message.spoken)
         // It didn't start (no key for her mind): the call hears why, now,
         // since no answer is coming.
@@ -280,6 +317,7 @@ final class Pal {
     func interrupt() {
         speaksReply = false
         callReply = nil
+        callLessonMark = nil
         speaker.stop()
         brain.cancel()
     }
@@ -342,10 +380,12 @@ final class Pal {
 
     /// Her mind's answer, finished: the call says it. If the call ended
     /// while her mind worked, it's read out loud instead (Voice mode shows
-    /// no words, so it would be lost).
-    private func finishInCall(_ text: String, _ reply: CallReply) {
+    /// no words, so it would be lost). `afterLesson`: the call already said
+    /// a lesson's lines as it played, so with nothing more, it says nothing.
+    private func finishInCall(_ text: String, _ reply: CallReply, afterLesson: Bool = false) {
         // Stopped for something newer: that one gets the answer.
         if text.hasSuffix(" …") { return }
+        if afterLesson, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
         guard call.isOn else {
             if !text.isEmpty, isVoiceMode, speaker.isAvailable {
                 speaker.begin(answering: "")

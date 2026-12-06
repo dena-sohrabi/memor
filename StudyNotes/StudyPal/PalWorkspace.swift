@@ -40,6 +40,22 @@ struct PalPlace {
     var pageIndex: Int?
     /// Something circled to put it beside, in page points.
     var near: CGRect?
+    /// In a lesson, what she put on the page just before: this goes on the
+    /// next line under it, lined up with it, the way notes go down a board.
+    var under: CGRect?
+    /// With `under`: lined up on its right edge (Persian), not its left.
+    var alignsRight = false
+
+    /// Where a free spot search starts for something of `size`: under what
+    /// she just wrote in a lesson, or beside what was circled. Nil for the
+    /// page's own default.
+    func preferredSpot(for size: CGSize, besideGap: CGFloat) -> CGPoint? {
+        if let under {
+            // Just clear of the space kept around what's already there.
+            return CGPoint(x: alignsRight ? under.maxX - size.width : under.minX, y: under.maxY + 18)
+        }
+        return near.map { CGPoint(x: $0.maxX + besideGap, y: $0.minY) }
+    }
 }
 
 /// One page open in a window, which the study pal can see and work on.

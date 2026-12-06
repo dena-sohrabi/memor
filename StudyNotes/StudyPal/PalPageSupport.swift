@@ -6,7 +6,16 @@ import UIKit
 /// their creation dates, which are hers alone.)
 @MainActor
 enum PalInkEditing {
+    /// Her hand writes it out on the page (`PalHand`), and then it's added.
     static func add(_ strokes: [PKStroke], to canvas: PKCanvasView, actionName: String) {
+        guard !strokes.isEmpty else { return }
+        PalHand.shared.write(strokes, on: canvas) {
+            commit(strokes, to: canvas, actionName: actionName)
+        }
+    }
+
+    /// Adds the ink at once, as one Undo step.
+    private static func commit(_ strokes: [PKStroke], to canvas: PKCanvasView, actionName: String) {
         guard !strokes.isEmpty else { return }
         var drawing = canvas.drawing
         drawing.strokes.append(contentsOf: strokes)
@@ -26,7 +35,7 @@ enum PalInkEditing {
         canvas.undoManager?.registerUndo(withTarget: canvas) { canvas in
             MainActor.assumeIsolated {
                 guard let strokes = try? PKDrawing(data: data).strokes else { return }
-                add(strokes, to: canvas, actionName: actionName)
+                commit(strokes, to: canvas, actionName: actionName)
             }
         }
     }

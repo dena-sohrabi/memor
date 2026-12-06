@@ -51,6 +51,18 @@ final class StudyPalSpeaker {
         Speak softly and warmly, gently and a little playfully, at a relaxed pace, \
         like a kind friend sitting next to someone who's studying.
         """
+    /// The same, in Persian, for Persian text. With only the English
+    /// instructions, she said Persian badly. OpenAI advises writing a voice
+    /// model's instructions in the language it should speak, and naming the
+    /// accent (Persian alone can come out as Dari, or read like Arabic).
+    private static let persianStyle = """
+        تو صدای یک موجود کوچولو، نرم و مهربان هستی: یک دوستِ درس‌خواندن. خودت هیچ‌وقت تصمیم نمی‌گیری چه بگویی. \
+        دقیقاً همان متنی را که به تو داده‌اند، کلمه به کلمه، به فارسی بگو. \
+        چیزی اضافه نکن، چیزی را جا نینداز، و به آن جواب نده یا درباره‌اش نظر نده. \
+        فارسی را مثل یک تهرانی بگو: فارسیِ ایران با لهجه‌ی معیار تهرانی، نه دری، نه با تلفظ عربی و نه با لهجه‌ی انگلیسی. \
+        کلمه‌های انگلیسیِ داخل متن را انگلیسی بگو. \
+        آرام و گرم، مهربان و کمی بازیگوش، با سرعتی آرام حرف بزن، مثل یک دوست مهربان که کنار کسی نشسته که درس می‌خواند.
+        """
 
     /// From her first word of an answer until she's said all of it (or
     /// was stopped), pauses between sentences included.
@@ -164,6 +176,29 @@ final class StudyPalSpeaker {
         watchPlayback()
     }
 
+    /// Says one line of a lesson (`PalLesson`), after anything she's still
+    /// saying. It isn't part of the answer's text that `feed` reads from.
+    func sayLine(_ markdown: String) {
+        guard isOnAnswer else { return }
+        let text = Self.spoken(markdown)
+        guard !text.isEmpty else { return }
+        waiting += waiting.isEmpty ? text : " " + text
+        sayWhatsWaiting()
+        watchPlayback()
+    }
+
+    /// Returns once she's said everything she's been given so far, or was
+    /// stopped, or lost her voice.
+    func finishedSaying() async {
+        let started = ContinuousClock.now
+        while isOnAnswer, socket != nil {
+            if !isResponding, waiting.isEmpty, buffers.isEmpty { return }
+            // Never stuck waiting: no line takes this long to say.
+            if ContinuousClock.now - started > .seconds(60) { return }
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+    }
+
     /// Stops talking now: you interrupted her, or closed her.
     func stop() {
         isOnAnswer = false
@@ -188,13 +223,17 @@ final class StudyPalSpeaker {
         isTalking = true
         // Out of band and with no context: each piece is read on its own,
         // and nothing builds up in a conversation on OpenAI's side.
+        // Persian is told it's Persian, in Persian.
+        let instructions = Self.isPersian(text)
+            ? Self.persianStyle + "\n\nمتنی که باید بگویی:\n\n" + text
+            : Self.style + "\n\nThe text to say:\n\n" + text
         send([
             "type": "response.create",
             "response": [
                 "conversation": "none",
                 "output_modalities": ["audio"],
                 "input": [] as [Any],
-                "instructions": Self.style + "\n\nThe text to say:\n\n" + text,
+                "instructions": instructions,
             ] as [String: Any],
         ])
     }
@@ -396,8 +435,19 @@ final class StudyPalSpeaker {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Whether `text` is mostly Persian: more of its letters are Persian
+    /// (Arabic script) than not.
+    nonisolated static func isPersian(_ text: String) -> Bool {
+        var persian = 0
+        var other = 0
+        for character in text where character.isLetter {
+            if PalInk.isArabicScript(character) { persian += 1 } else { other += 1 }
+        }
+        return persian > other
+    }
+
     /// Where the last finished sentence in `text` ends: after ".", "!",
-    /// "?" or "…" followed by a space, or at a line break.
+    /// "?", "…" or Persian "؟" followed by a space, or at a line break.
     private static func lastSentenceEnd(in text: Substring) -> Substring.Index? {
         var end: Substring.Index?
         var index = text.startIndex
@@ -406,7 +456,7 @@ final class StudyPalSpeaker {
             let next = text.index(after: index)
             if character == "\n" {
                 end = next
-            } else if ".!?…".contains(character), next < text.endIndex, text[next] == " " || text[next] == "\n" {
+            } else if ".!?…؟".contains(character), next < text.endIndex, text[next] == " " || text[next] == "\n" {
                 end = next
             }
             index = next
@@ -415,8 +465,8 @@ final class StudyPalSpeaker {
     }
 
     /// The first natural break, so she can start before a whole sentence is
-    /// in: after a comma, semicolon, colon or dash followed by a space,
-    /// once there are at least five words to say.
+    /// in: after a comma, semicolon, colon or dash (or Persian "،" or "؛")
+    /// followed by a space, once there are at least five words to say.
     private static func firstBreak(in text: Substring) -> Substring.Index? {
         var words = 0
         var index = text.startIndex
@@ -424,7 +474,7 @@ final class StudyPalSpeaker {
             let character = text[index]
             let next = text.index(after: index)
             if character == " " { words += 1 }
-            if words >= 5, ",;:—–".contains(character), next < text.endIndex, text[next] == " " {
+            if words >= 5, ",;:—–،؛".contains(character), next < text.endIndex, text[next] == " " {
                 return next
             }
             index = next
