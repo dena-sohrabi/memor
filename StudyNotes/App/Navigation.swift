@@ -2,10 +2,12 @@ import Foundation
 import Observation
 import SwiftUI
 
-/// A notebook or PDF to show.
+/// A notebook, a PDF or a practice sheet to show.
 enum OpenTarget: Codable, Hashable, Sendable {
     case notebook(UUID)
     case pdf(UUID)
+    /// A quiz the study pal made (`PracticeSet`).
+    case practice(UUID)
 }
 
 /// Memor's two kinds of windows.

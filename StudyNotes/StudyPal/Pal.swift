@@ -85,6 +85,8 @@ final class Pal {
         var delegation: String?
         /// Not from you: a check-in she makes on her own (`PalCheckIns`).
         var checkIn = false
+        /// Not from you: a note from Memor she answers (`tell`).
+        var note = false
     }
 
     /// When you last talked to her, typed, or circled something.
@@ -302,7 +304,7 @@ final class Pal {
         }
         inFlight = message
         callLessonMark = nil
-        brain.send(message.text, circle: message.circle, spoken: message.spoken)
+        brain.send(message.text, circle: message.circle, spoken: message.spoken, note: message.note)
         // It didn't start (no key for her mind): the call hears why, now,
         // since no answer is coming.
         if !brain.isWorking, let reply = callReply {
@@ -338,6 +340,20 @@ final class Pal {
     func checkIn(_ note: String) {
         guard isFreeToCheckIn else { return }
         deliver(Outgoing(text: note, spoken: false, circle: nil, checkIn: true))
+    }
+
+    /// Tells her something that happened in Memor and needs her, like a
+    /// practice sheet you finished. The note never shows; she answers it as
+    /// she would a message (out loud in Voice mode). If she's busy, it goes
+    /// once she's done.
+    func tell(_ note: String) {
+        let message = Outgoing(text: note, spoken: false, circle: nil, note: true)
+        if brain.isCheckingIn {
+            queued = message
+            interrupt()
+        } else {
+            deliver(message)
+        }
     }
 
     // MARK: Calls

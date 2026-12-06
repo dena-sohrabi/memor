@@ -122,8 +122,8 @@ final class StudyClock {
     /// You touched a window with `target` open (nil: the library, which
     /// doesn't count).
     func activity(in target: OpenTarget?) {
-        guard let target else { return }
-        let item = StudyItem(target, title: title(of: target))
+        guard let target = target.flatMap({ PracticeCenter.studyTarget(for: $0) }),
+              let item = StudyItem(target, title: title(of: target)) else { return }
         record(item)
         if let page = Self.page(in: target) {
             lastPage = (item, page)
@@ -143,7 +143,7 @@ final class StudyClock {
     /// you touch it.
     func cameToPage(_ page: PalPage) {
         let target: OpenTarget = page.palKind == .pdf ? .pdf(page.palItemID) : .notebook(page.palItemID)
-        let item = StudyItem(target, title: title(of: target))
+        guard let item = StudyItem(target, title: title(of: target)) else { return }
         let number = page.palPageNumber
         if let lastPage, lastPage.item == item, lastPage.page == number { return }
         lastPage = (item, number)
@@ -153,8 +153,10 @@ final class StudyClock {
     /// The page you're on in `target`: the one in the window you're using,
     /// or else any open one of it.
     private static func page(in target: OpenTarget) -> Int? {
-        let id: UUID = switch target {
-        case .notebook(let id), .pdf(let id): id
+        let id: UUID
+        switch target {
+        case .notebook(let itemID), .pdf(let itemID): id = itemID
+        case .practice: return nil
         }
         let workspace = PalWorkspace.shared
         if let focused = workspace.focusedPage, focused.palItemID == id { return focused.palPageNumber }
@@ -177,6 +179,8 @@ final class StudyClock {
         case .pdf(let id):
             let descriptor = FetchDescriptor<PDFItem>(predicate: #Predicate { $0.id == id })
             title = (try? context?.fetch(descriptor))?.first?.title ?? "PDF"
+        case .practice:
+            title = "Practice"
         }
         titles[target] = title
         return title

@@ -14,10 +14,10 @@ enum StudyTimeDemo {
 
         var items: [StudyItem] = []
         for notebook in (try? context.fetch(FetchDescriptor<Notebook>())) ?? [] {
-            items.append(StudyItem(.notebook(notebook.id), title: notebook.title))
+            items.append(StudyItem(kind: .notebook, id: notebook.id, title: notebook.title))
         }
         for pdf in (try? context.fetch(FetchDescriptor<PDFItem>())) ?? [] {
-            items.append(StudyItem(.pdf(pdf.id), title: pdf.title))
+            items.append(StudyItem(kind: .pdf, id: pdf.id, title: pdf.title))
         }
         items.append(.pal)
 

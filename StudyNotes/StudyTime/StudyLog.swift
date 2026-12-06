@@ -133,10 +133,13 @@ struct StudyItem: Codable, Hashable, Sendable {
         self.title = title
     }
 
-    init(_ target: OpenTarget, title: String) {
+    /// Nil for a practice sheet: its time goes to the notebook or PDF its
+    /// questions came from (see `PracticeCenter.studyTarget(for:)`).
+    init?(_ target: OpenTarget, title: String) {
         switch target {
         case .notebook(let id): self.init(kind: .notebook, id: id, title: title)
         case .pdf(let id): self.init(kind: .pdf, id: id, title: title)
+        case .practice: return nil
         }
     }
 

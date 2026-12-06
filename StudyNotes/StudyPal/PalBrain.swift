@@ -139,9 +139,13 @@ final class PalBrain {
         /// that started it never shows, and her reply shows only once she
         /// decided to say something.
         var isCheckIn = false
+        /// A note from Memor, not from you (a practice sheet you finished,
+        /// say): it never shows, but her reply does.
+        var isNote = false
 
         /// Shown in her chat card.
         var isShown: Bool {
+            if isNote { return false }
             guard isCheckIn else { return true }
             return role == .pal && !PalBrain.isQuiet(text)
         }
@@ -248,6 +252,7 @@ final class PalBrain {
         let circle: PalCircle?
         let spoken: Bool
         var checkIn = false
+        var note = false
     }
 
     /// A tool she called.
@@ -304,7 +309,9 @@ final class PalBrain {
     /// said it out loud, so she answers the way she would out loud.
     /// `checkIn`: nobody said anything; `text` is Memor's note about the
     /// moment (`PalCheckIns`), and she decides whether to step in.
-    func send(_ text: String, circle: PalCircle? = nil, spoken: Bool, checkIn: Bool = false) {
+    /// `note`: nobody said anything either, but `text` is something Memor
+    /// tells her that needs an answer (a practice sheet was finished).
+    func send(_ text: String, circle: PalCircle? = nil, spoken: Bool, checkIn: Bool = false, note: Bool = false) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || circle != nil else { return }
         if checkIn, isWorking || pendingChoice != nil { return }
@@ -328,10 +335,10 @@ final class PalBrain {
         let lastMessageBefore = lastMessageAt
         lastMessageAt = .now
 
-        messages.append(Message(role: .student, text: text, circled: circle?.image, wasSpoken: spoken, isCheckIn: checkIn))
+        messages.append(Message(role: .student, text: text, circled: circle?.image, wasSpoken: spoken, isCheckIn: checkIn, isNote: note))
         let before = talk
         talk.userTurns += 1
-        let parts = content(for: text, circle: circle, spoken: spoken, checkIn: checkIn)
+        let parts = content(for: text, circle: circle, spoken: spoken, checkIn: checkIn, note: note)
         let historyCount = history.count
         history.append(Self.userMessage(parts, for: mind))
         messages.append(Message(role: .pal, text: "", wasSpoken: spoken, isCheckIn: checkIn))
@@ -343,7 +350,7 @@ final class PalBrain {
         turnID = token
         // Claude keeps one effort for the whole talk, so its cache stays warm.
         let effort = mind == .claude ? "high" : (spoken ? "medium" : "high")
-        let retry = Retry(text: text, circle: circle, spoken: spoken, checkIn: checkIn)
+        let retry = Retry(text: text, circle: circle, spoken: spoken, checkIn: checkIn, note: note)
         task = Task { [weak self] in
             await self?.runTurn(token: token, replyID: replyID, historyCount: historyCount, before: before, retry: retry, effort: effort, circle: circle)
         }
@@ -365,7 +372,7 @@ final class PalBrain {
         if let index = messages.lastIndex(where: { $0.role == .student }) {
             messages.remove(at: index)
         }
-        send(pendingRetry.text, circle: pendingRetry.circle, spoken: pendingRetry.spoken)
+        send(pendingRetry.text, circle: pendingRetry.circle, spoken: pendingRetry.spoken, note: pendingRetry.note)
     }
 
     /// The message Try Again would send, so its reply can be read aloud.
@@ -461,19 +468,21 @@ final class PalBrain {
     }
 
     /// Your message, after what's on your screen right now.
-    private func content(for text: String, circle: PalCircle?, spoken: Bool, checkIn: Bool = false) -> [Part] {
+    private func content(for text: String, circle: PalCircle?, spoken: Bool, checkIn: Bool = false, note: Bool = false) -> [Part] {
         let workspace = PalWorkspace.shared
         let pages = Array(workspace.visiblePages.prefix(3))
         let focused = workspace.focusedPage
         var parts: [Part] = []
         var overview = ["What's on their screen at \(Date.now.formatted(date: .omitted, time: .shortened)):"]
 
+        let practice = PracticeCenter.shared.onScreenSummary()
+        if let practice { overview.append(practice) }
         if pages.isEmpty {
-            overview.append("No notebook or PDF page is open: they're in the library, or a notebook's page grid.")
+            if practice == nil { overview.append("No notebook or PDF page is open: they're in the library, or a notebook's page grid.") }
             let library = PalLibrary.overview()
             if !library.isEmpty { overview.append(library) }
         } else {
-            if focused == nil { overview.append("They're in the library or a notebook's page grid right now.") }
+            if focused == nil, practice == nil { overview.append("They're in the library or a notebook's page grid right now.") }
             for page in pages {
                 let role = page === focused ? "on their screen" : "also open"
                 let kind = page.palKind == .notebook ? "notebook" : "PDF"
@@ -538,6 +547,10 @@ final class PalBrain {
 
         if checkIn {
             parts.append(.text("No message from them: this is a check-in, your chance to step in on your own. \(text)\n\nDecide whether one thing would really help them learn right now. If so, do it and say it briefly. If not, reply with exactly \(Self.quietReply) and do nothing."))
+            return parts
+        }
+        if note {
+            parts.append(.text("No message from them: a note from Memor. \(text)"))
             return parts
         }
         var said = text.isEmpty ? "(They circled this without saying anything.)" : text

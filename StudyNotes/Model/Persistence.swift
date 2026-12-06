@@ -20,7 +20,7 @@ enum Persistence {
 
     static let log = Logger(subsystem: "com.denasohrabi.memor", category: "storage")
 
-    private static let modelTypes: [any PersistentModel.Type] = [Notebook.self, NotebookPage.self, CanvasImage.self, AskThread.self, PDFItem.self, Highlight.self, PageInk.self, TextBox.self, StudyLog.self]
+    private static let modelTypes: [any PersistentModel.Type] = [Notebook.self, NotebookPage.self, CanvasImage.self, AskThread.self, PDFItem.self, Highlight.self, PageInk.self, TextBox.self, StudyLog.self, PracticeSet.self]
 
     private static func makeContainer() -> ModelContainer {
         let schema = Schema(modelTypes)

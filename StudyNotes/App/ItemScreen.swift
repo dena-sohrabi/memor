@@ -12,6 +12,8 @@ struct ItemScreen: View {
             NotebookItemContent(id: id)
         case .pdf(let id):
             PDFItemContent(id: id)
+        case .practice(let id):
+            PracticeItemContent(id: id)
         }
     }
 }
