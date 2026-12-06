@@ -685,6 +685,60 @@ nonisolated enum PalInk {
             text += " A point (u, v) of the drawing is at x = \(number(origin.x)) + \(number(scale)) × u, y = \(number(origin.y)) + \(number(scale)) × v on the page."
             return text
         }
+
+        /// The drawing with `labels` written on it by hand after its own
+        /// strokes, each beside its point. `letterHeight` (page points) for
+        /// labels that don't give their size; `penWidth` for writing that
+        /// tall.
+        func labelled(_ labels: [SketchLabel], letterHeight: CGFloat, color: UIColor, penWidth: (CGFloat) -> CGFloat) -> Sketch {
+            var strokes = self.strokes
+            var bounds = self.strokes.isEmpty ? CGRect.null : self.bounds
+            for label in labels {
+                let text = label.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty, label.point.x.isFinite, label.point.y.isFinite else { continue }
+                var height = letterHeight
+                if let size = label.size, size.isFinite, size > 0 { height = min(max(size * scale, 5), 200) }
+                let size = PalInk.measure(text, letterHeight: height, maxWidth: nil)
+                guard size.width > 0 else { continue }
+                let point = CGPoint(x: origin.x + label.point.x * scale, y: origin.y + label.point.y * scale)
+                let gap = height * 0.3
+                let corner: CGPoint = switch label.side {
+                case .right: CGPoint(x: point.x + gap, y: point.y - size.height / 2)
+                case .left: CGPoint(x: point.x - gap - size.width, y: point.y - size.height / 2)
+                case .above: CGPoint(x: point.x - size.width / 2, y: point.y - gap - size.height)
+                case .below: CGPoint(x: point.x - size.width / 2, y: point.y + gap)
+                case .center: CGPoint(x: point.x - size.width / 2, y: point.y - size.height / 2)
+                }
+                let writing = PalInk.handwriting(text, origin: corner, letterHeight: height, maxWidth: nil, color: label.color ?? color,
+                                                 penWidth: penWidth(height), seed: UInt64.random(in: 1...UInt64.max))
+                strokes += writing.strokes
+                bounds = bounds.union(writing.bounds)
+            }
+            guard !bounds.isNull else { return self }
+            return Sketch(strokes: strokes, bounds: bounds, origin: origin, scale: scale, wasShrunk: wasShrunk)
+        }
+    }
+
+    /// A label on a drawing, written by hand beside one of its points: a
+    /// number on an axis, the name of a part, a value.
+    struct SketchLabel {
+        /// Which side of its point it goes on: `right` starts just right of
+        /// it and `left` ends just left of it (both centered on it up and
+        /// down), `above` and `below` are centered over or under it, and
+        /// `center` sits on it.
+        enum Side: String, CaseIterable {
+            case right, left, above, below, center
+        }
+
+        var text: String
+        /// The point it labels, in the drawing's own units.
+        var point: CGPoint
+        var side: Side = .right
+        /// The height of its capital letters, in the drawing's own units;
+        /// nil for the usual size.
+        var size: CGFloat?
+        /// Nil for the drawing's color.
+        var color: UIColor?
     }
 
     /// Sketches by hand inside `box` (page points): a diagram, a graph, a simple picture.
@@ -695,7 +749,10 @@ nonisolated enum PalInk {
         let nothing = Sketch(strokes: [], bounds: CGRect(origin: box.origin, size: .zero), origin: box.origin, scale: 1, wasShrunk: false)
         guard box.minX.isFinite, box.minY.isFinite, box.width.isFinite, box.height.isFinite, box.width > 0, box.height > 0 else { return nothing }
         let paths = strokes.flatMap { sketchPaths($0) }.filter { !$0.isEmpty }
-        guard !paths.isEmpty else { return nothing }
+        guard !paths.isEmpty else {
+            // No lines (only labels, say): the box's own units.
+            return Sketch(strokes: [], bounds: nothing.bounds, origin: box.origin, scale: max(box.width, box.height) / 100, wasShrunk: false)
+        }
 
         var minX = CGFloat.infinity, minY = CGFloat.infinity
         var maxX = -CGFloat.infinity, maxY = -CGFloat.infinity

@@ -1397,7 +1397,7 @@ extension PDFReaderController: PalPage {
         return ("Marked \(what) on page \(index + 1), whose print is at x \(Int(all.minX)), y \(Int(all.minY)), width \(Int(all.width.rounded())), height \(Int(all.height.rounded())).", false)
     }
 
-    func palDraw(_ strokes: [String], at origin: CGPoint?, size: CGSize, color: UIColor?, penWidth: CGFloat?, in place: PalPlace) -> (result: String, isError: Bool) {
+    func palDraw(_ strokes: [String], labels: [PalInk.SketchLabel], at origin: CGPoint?, size: CGSize, color: UIColor?, penWidth: CGFloat?, in place: PalPlace) -> (result: String, isError: Bool) {
         let index = pageIndex(place.pageIndex)
         guard let overlay = overlays[index] else {
             return ("Page \(index + 1) isn't on screen. Ask them to go to it, or draw on the page they're on.", true)
@@ -1411,7 +1411,7 @@ extension PDFReaderController: PalPage {
             color: color ?? style.color,
             penWidth: penWidth ?? max(style.penWidth, 1.6),
             seed: UInt64.random(in: 1...UInt64.max)
-        )
+        ).labelled(labels, style: style, color: color ?? style.color)
         guard !sketch.strokes.isEmpty else {
             return ("There was nothing to draw. Give each stroke as pen commands (M 10 10 L 50 50) or as x y numbers.", true)
         }

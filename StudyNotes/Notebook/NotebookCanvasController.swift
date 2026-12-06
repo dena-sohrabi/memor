@@ -1334,7 +1334,7 @@ extension NotebookCanvasController: PalPage {
         return ("Marked it.", false)
     }
 
-    func palDraw(_ strokes: [String], at origin: CGPoint?, size: CGSize, color: UIColor?, penWidth: CGFloat?, in place: PalPlace) -> (result: String, isError: Bool) {
+    func palDraw(_ strokes: [String], labels: [PalInk.SketchLabel], at origin: CGPoint?, size: CGSize, color: UIColor?, penWidth: CGFloat?, in place: PalPlace) -> (result: String, isError: Bool) {
         let style = PalInkReading.style(of: canvasView.drawing, fallbackHeight: 20 / max(canvasView.zoomScale, 0.05))
         let area = CGSize(width: size.width + 8, height: size.height + 8)
         let spot = origin.map { onPaper(CGRect(origin: $0, size: area), inset: 12).origin }
@@ -1345,7 +1345,7 @@ extension NotebookCanvasController: PalPage {
             color: color ?? style.color,
             penWidth: penWidth ?? max(style.penWidth, 2),
             seed: UInt64.random(in: 1...UInt64.max)
-        )
+        ).labelled(labels, style: style, color: color ?? style.color)
         guard !sketch.strokes.isEmpty else {
             return ("There was nothing to draw. Give each stroke as pen commands (M 10 10 L 50 50) or as x y numbers.", true)
         }

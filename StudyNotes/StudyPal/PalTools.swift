@@ -145,13 +145,31 @@ enum PalTools {
                       "to_y": ["type": ["number", "null"]],
                       "color": color]),
             function("draw",
-                     "Draw by hand on the page, in ink: a diagram, a graph, a sketch or a simple picture (a cell, a circuit, a triangle with its angles, boxes joined by arrows, a little plant). Give a box on the page to draw in, and the strokes inside it in the box's own coordinates: its longer side runs from 0 to 100 and the other side in proportion (a box 300 wide and 150 tall runs x 0–100, y 0–50), with y growing down. Each stroke is one pen line, as pen commands: M x y moves the pen, L x y draws a straight line, H x and V y go straight across or down to there, Q cx cy x y and C c1x c1y c2x c2y x y draw curves, A cx cy rx ry start sweep draws part of an ellipse (in degrees, 0 at the right and 90 at the bottom; on its own, A cx cy rx ry 0 360 is a whole ellipse), Z closes the shape. Or give just numbers, x y x y …, for a smooth freehand line through those points. Keep it simple and clear, like a good student's sketch. Then label it with write_by_hand (the result says where the drawing's points are on the page), and look_at it to check.",
+                     "Draw by hand on the page, in ink: a diagram, a graph, a sketch or a simple picture (a cell, a circuit, a triangle with its angles, boxes joined by arrows, a little plant). Give a box on the page to draw in, and the strokes inside it in the box's own coordinates: its longer side runs from 0 to 100 and the other side in proportion (a box 300 wide and 150 tall runs x 0–100, y 0–50), with y growing down. Each stroke is one pen line, as pen commands: M x y moves the pen, L x y draws a straight line, H x and V y go straight across or down to there, Q cx cy x y and C c1x c1y c2x c2y x y draw curves, A cx cy rx ry start sweep draws part of an ellipse (in degrees, 0 at the right and 90 at the bottom; on its own, A cx cy rx ry 0 360 is a whole ellipse), Z closes the shape. Or give just numbers, x y x y …, for a smooth freehand line through those points. Keep it simple and clear, like a good student's sketch. Label it in the same call with labels, written by hand right after the strokes, each beside a point of the drawing in the same coordinates: the numbers along an axis and its name, the names of parts, values, a short note at a peak. A dashed line is short pieces (M 0 40 H 3 M 6 40 H 9 …). The result says where the drawing's points are on the page. Afterwards look_at it to check, unless it's part of a lesson (teach).",
                      ["page": page, "pdf_page": pdfPage,
                       "x": ["type": ["number", "null"], "description": "Left edge of the box, in page points. Null to let Memor find a free spot beside what they circled, or in view."],
                       "y": ["type": ["number", "null"], "description": "Top edge of the box, in page points. Null together with x."],
                       "width": ["type": "number", "description": "Width of the box, in page points."],
                       "height": ["type": "number", "description": "Height of the box, in page points."],
                       "strokes": ["type": "array", "items": ["type": "string"], "description": "The pen lines, in the order you'd draw them, like \"M 10 40 L 90 40\", \"A 50 25 20 20 0 360\" or \"10 30 30 10 50 30 70 10\"."],
+                      "labels": [
+                        "type": ["array", "null"],
+                        "description": "Labels in handwriting, written after the strokes, in this order. Null for none.",
+                        "items": [
+                            "type": "object",
+                            "properties": [
+                                "text": text("The label: a number, a word or two, a short note."),
+                                "x": ["type": "number", "description": "The point it labels, in the drawing's coordinates."],
+                                "y": ["type": "number"],
+                                "side": ["type": ["string", "null"], "enum": (PalInk.SketchLabel.Side.allCases.map(\.rawValue) as [Any]) + [NSNull()],
+                                         "description": "Where the label goes from its point: right (the default) or left of it, centered up and down (numbers on a y axis go left of their tick); above or below it, centered across (numbers on an x axis go below); or center, on it."] as [String: Any],
+                                "size": ["type": ["number", "null"], "description": "Height of its capital letters in the drawing's units. Null for the usual size, small and clear."],
+                                "color": color,
+                            ] as [String: Any],
+                            "required": ["text", "x", "y", "side", "size", "color"],
+                            "additionalProperties": false,
+                        ] as [String: Any],
+                      ] as [String: Any],
                       "pen_width": ["type": ["number", "null"], "description": "How thick the pen is, in page points. Null to match their pen."],
                       "color": color]),
             function("move_item",
@@ -447,13 +465,14 @@ enum PalTools {
 
         case "draw":
             let strokes = (input["strokes"] as? [Any] ?? []).compactMap { string($0) }.filter { !$0.isEmpty }
-            guard !strokes.isEmpty else { return .text("`strokes` must list at least one pen line.", isError: true) }
+            let labels = sketchLabels(input["labels"])
+            guard !strokes.isEmpty || !labels.isEmpty else { return .text("`strokes` must list at least one pen line, or `labels` a label.", isError: true) }
             guard let width = number(input["width"]), let height = number(input["height"]), width > 0, height > 0 else {
                 return .text("width and height must give the size of the box to draw in, in page points.", isError: true)
             }
             let size = CGSize(width: min(width, 20_000), height: min(height, 20_000))
             let penWidth = number(input["pen_width"]).map { CGFloat(min(max($0, 0.5), 20)) }
-            let drawn = page.palDraw(strokes, at: point(input["x"], input["y"]), size: size, color: PalColor.parse(string(input["color"])), penWidth: penWidth, in: place)
+            let drawn = page.palDraw(strokes, labels: labels, at: point(input["x"], input["y"]), size: size, color: PalColor.parse(string(input["color"])), penWidth: penWidth, in: place)
             return .text(drawn.result, isError: drawn.isError, changedPage: !drawn.isError)
 
         case "move_item":
@@ -881,6 +900,22 @@ enum PalTools {
     private static func point(_ x: Any?, _ y: Any?) -> CGPoint? {
         guard let x = number(x), let y = number(y) else { return nil }
         return CGPoint(x: x, y: y)
+    }
+
+    /// A drawing's labels (`draw`'s `labels`), leaving out any without text
+    /// or a point.
+    private static func sketchLabels(_ value: Any?) -> [PalInk.SketchLabel] {
+        (value as? [Any] ?? []).prefix(80).compactMap { item -> PalInk.SketchLabel? in
+            guard let item = item as? [String: Any], let text = string(item["text"]), !text.isEmpty,
+                  let spot = point(item["x"], item["y"]) else { return nil }
+            return PalInk.SketchLabel(
+                text: text,
+                point: spot,
+                side: string(item["side"]).flatMap { PalInk.SketchLabel.Side(rawValue: $0.lowercased()) } ?? .right,
+                size: number(item["size"]).map { CGFloat($0) },
+                color: PalColor.parse(string(item["color"])).map(PalInkReading.readable)
+            )
+        }
     }
 
     private static func itemID(_ input: [String: Any]) -> UUID? {

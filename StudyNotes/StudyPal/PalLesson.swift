@@ -72,11 +72,15 @@ final class PalLesson {
     /// Something went on a page.
     private(set) var changedPage = false
 
-    /// What the lesson last put on a page, and which page.
+    /// What the lesson last put on a page, and which page: what a mark
+    /// with no place marks.
     private var lastPlaced: (frame: CGRect, page: String)?
+    /// The same, with a drawing taken whole (all the parts it was drawn
+    /// in): what the next thing goes under, or beside.
+    private var lastBlock: (frame: CGRect, page: String)?
     /// The last drawing: where its (0, 0) is, how big one of its units is,
-    /// and the box it was drawn in.
-    private var lastDrawing: (origin: CGPoint, scale: CGFloat, box: CGSize, page: String)?
+    /// the box it was drawn in, and where all its parts are.
+    private var lastDrawing: (origin: CGPoint, scale: CGFloat, box: CGSize, page: String, frame: CGRect)?
 
     init(context: PalTools.Context, voice: Voice) {
         self.context = context
@@ -181,7 +185,7 @@ final class PalLesson {
         if isStopped, played < steps.count {
             lines.append("Stopped after step \(played) of \(steps.count).")
         } else {
-            lines.append("Taught all \(steps.count) steps. They heard (or read) each line as it played, while you wrote, so don't repeat any of it; at most, end with one short line.")
+            lines.append("Taught all \(steps.count) steps. They heard (or read) each line as it played, while you wrote, so don't repeat any of it; at most, end with one short line. Don't add to what you taught now: only if a step didn't work, fix just that.")
         }
         for number in results.keys.sorted() {
             if let result = results[number] { lines.append("Step \(number): \(result)") }
@@ -229,23 +233,20 @@ final class PalLesson {
         var context = self.context
         let page = Self.page(for: tool, input: input)
         let key = page.map { "\($0.palPageID.uuidString) \(Self.number(input["pdf_page"]).map { String(Int($0)) } ?? "")" } ?? ""
-        let previous = lastPlaced?.page == key ? lastPlaced?.frame : nil
+        let previous = lastBlock?.page == key ? lastBlock?.frame : nil
+        let lastThing = lastPlaced?.page == key ? lastPlaced?.frame : nil
         let drawing = lastDrawing?.page == key ? lastDrawing : nil
 
         // Lesson extras, turned into the tool's own input.
         let beside = input.removeValue(forKey: "beside") as? Bool ?? false
         let sameDrawing = input.removeValue(forKey: "same_drawing") as? Bool ?? false
-        let drawingX = Self.number(input.removeValue(forKey: "drawing_x"))
-        let drawingY = Self.number(input.removeValue(forKey: "drawing_y"))
+        let continuesDrawing = tool == "draw" && sameDrawing && drawing != nil
         let xKey = tool == "clip_from_pdf" ? "to_x" : "x"
         let yKey = tool == "clip_from_pdf" ? "to_y" : "y"
         let hasSpot = Self.number(input[xKey]) != nil && Self.number(input[yKey]) != nil
         let isTucked = tool == "write_by_hand" && ["after_line", "above_text", "below_text"].contains { !(Self.text(input[$0]) ?? "").isEmpty }
 
-        if tool == "write_by_hand", let u = drawingX, let v = drawingY, let drawing {
-            input["x"] = Double(drawing.origin.x) + Double(drawing.scale) * u
-            input["y"] = Double(drawing.origin.y) + Double(drawing.scale) * v
-        } else if tool == "draw", sameDrawing, let drawing {
+        if continuesDrawing, let drawing {
             // The same box, so the drawing's units land where they did before.
             let longer = max(drawing.box.width, drawing.box.height, 1)
             let fit = drawing.scale * 100 / longer
@@ -260,13 +261,13 @@ final class PalLesson {
                 context.under = previous
                 context.alignsRight = tool == "write_by_hand" && PalInk.isRightToLeft(Self.text(input["text"]) ?? "")
             }
-        } else if tool == "mark", let previous,
+        } else if tool == "mark", let lastThing,
                   Self.number(input["x"]) == nil, (Self.text(input["text"]) ?? "").isEmpty, (Self.text(input["line"]) ?? "").isEmpty {
             // A mark with no place: on what she just wrote.
-            input["x"] = Double(previous.minX)
-            input["y"] = Double(previous.minY)
-            input["width"] = Double(previous.width)
-            input["height"] = Double(previous.height)
+            input["x"] = Double(lastThing.minX)
+            input["y"] = Double(lastThing.minY)
+            input["width"] = Double(lastThing.width)
+            input["height"] = Double(lastThing.height)
         }
         // (JSONSerialization throws an exception, not an error, on what it can't write.)
         guard JSONSerialization.isValidJSONObject(input),
@@ -283,29 +284,34 @@ final class PalLesson {
             let stepInput = input
             pictures.append(Task { [weak self] in
                 let outcome = await PalTools.run(name: tool, arguments: arguments, context: context)
-                self?.record(outcome, tool: tool, number: number, input: stepInput, key: key)
+                self?.record(outcome, tool: tool, number: number, input: stepInput, key: key, continuesDrawing: false)
             })
             return
         }
         let outcome = await PalTools.run(name: tool, arguments: arguments, context: context)
-        record(outcome, tool: tool, number: number, input: input, key: key)
+        record(outcome, tool: tool, number: number, input: input, key: key, continuesDrawing: continuesDrawing)
     }
 
     /// Keeps what a step did, and where it went, for the steps after it.
-    private func record(_ outcome: PalTools.Outcome, tool: String, number: Int, input: [String: Any], key: String) {
+    /// `continuesDrawing`: a part of the last drawing.
+    private func record(_ outcome: PalTools.Outcome, tool: String, number: Int, input: [String: Any], key: String, continuesDrawing: Bool) {
         let text = outcome.output as? String ?? ""
         results[number] = outcome.isError ? "Didn't work: \(text)" : "\(tool): \(text)"
         guard !outcome.isError else { return }
         if outcome.changedPage { changedPage = true }
         guard Self.placingTools.contains(tool) else { return }
-        var frame = Self.frame(in: text)
-        if frame == nil, tool == "add_note", let id = Self.noteID(in: text), let page = Self.page(for: tool, input: input) {
-            frame = Self.frame(ofItem: id, on: page, pageIndex: Self.number(input["pdf_page"]).map { Int($0) - 1 })
+        var placed = Self.frame(in: text)
+        if placed == nil, tool == "add_note", let id = Self.noteID(in: text), let page = Self.page(for: tool, input: input) {
+            placed = Self.frame(ofItem: id, on: page, pageIndex: Self.number(input["pdf_page"]).map { Int($0) - 1 })
         }
-        if let frame { lastPlaced = (frame, key) }
+        guard let frame = placed else { return }
+        lastPlaced = (frame, key)
+        var block = frame
+        if continuesDrawing, let drawing = lastDrawing, drawing.page == key { block = block.union(drawing.frame) }
+        lastBlock = (block, key)
         if tool == "draw", let map = Self.drawingMap(in: text) {
             let box = CGSize(width: Self.number(input["width"]) ?? 100, height: Self.number(input["height"]) ?? 100)
-            lastDrawing = (map.origin, map.scale, box, key)
+            lastDrawing = (map.origin, map.scale, box, key, block)
         }
     }
 
@@ -384,11 +390,13 @@ final class PalLesson {
             ? " Pictures (draw_picture, add_image_from_web) start being made the moment you send their step and go on the page when ready, while you go on, so say what's coming (\"I'll put a picture of it beside this\")."
             : ""
         let description = """
-            Teach on their page the way a tutor does at a board: talk them through it while you write it, one step at a time, so they follow along as it appears instead of waiting for it all and hearing about it after. Each step is a line you say (out loud in Voice mode, in your card in Chat) and, usually, one thing you do on the page while you say it: a heading, a key phrase, a formula or an example by hand, part of a diagram, a label, a mark, a picture. Memor plays the steps in order the moment each one comes in: your hand writes while you talk, paced to your line, and the next step starts when both are done. Say more than you write, like a teacher: a full, natural sentence out loud, a few key words on the page. Build a diagram up piece by piece, saying what each part is as you draw it.
+            Teach on their page the way a tutor does at a board: talk them through it while you write it, one step at a time, so they follow along as it appears instead of waiting for it all and hearing about it after. Each step is a line you say (out loud in Voice mode, in your card in Chat) and, usually, one thing you do on the page while you say it: a heading, a key phrase, a formula or an example by hand, a part of a diagram with its labels, a mark, a picture. Memor plays the steps in order the moment each one comes in: your hand writes while you talk, paced to your line, and the next step starts when both are done. Say more than you write, like a teacher: a full, natural sentence out loud, a few key words on the page.
+
+            Put the whole explanation in the lesson: every heading, number, label, line and arrow goes in the step that talks about it, so it appears as you say it. Whatever you add after the lesson, or in other tool calls beside it, shows up after you've stopped talking, out of step with what you said. Never leave a diagram's details for later.
 
             A step's input is what its tool takes, plus these, for lessons:
-            - Leave x and y null: the first thing goes in free space beside what they circled (or in view), and each next thing on the next line under the one before, like notes down a board. beside: true puts it to the right of the step before instead (a picture beside the notes). Give x and y to put it somewhere else.
-            - draw with same_drawing: true carries on in the last drawing's box and coordinates, so a diagram grows over several steps. write_by_hand with drawing_x and drawing_y writes a label at that point of the last drawing (in its own 0–100 coordinates, top-left of the label).
+            - Leave x and y null: the first thing goes in free space beside what they circled (or in view), and each next thing on the next line under the one before (under the whole of a diagram), like notes down a board. beside: true puts it to the right of the step before instead (a picture beside the notes). Give x and y to put it somewhere else.
+            - A diagram or graph grows over several steps. Its first draw step sets the box; each next draw step with same_drawing: true carries on in the same box and coordinates, drawing the part you're talking about together with its labels (draw's labels, at the drawing's own points). A graph, say: the axes with their names and the numbers along them; then the curve; then each line, level or phase that matters, with its value or name, as you explain it; then an arrow or a circle (drawn) on the key part.
             - mark with no area, text or line marks what the step before put on the page (underline the heading you just wrote, box a result).
             - tool null: just say it.\(pictures)
             Returns what each step did and where.
@@ -398,7 +406,7 @@ final class PalLesson {
             "properties": [
                 "say": ["type": "string", "description": "What you say during this step: one or two short, natural sentences, as you'd say them beside them, in the language you're talking in."],
                 "tool": ["type": ["string", "null"], "enum": (tools as [Any]) + [NSNull()], "description": "The tool for what you do on the page while you say it, or null to only say it."] as [String: Any],
-                "input": ["type": ["object", "null"], "description": "That tool's input, as you'd give it to the tool, with the lesson extras (beside, same_drawing, drawing_x, drawing_y). Null with no tool."] as [String: Any],
+                "input": ["type": ["object", "null"], "description": "That tool's input, as you'd give it to the tool, with the lesson extras (beside, same_drawing). Null with no tool."] as [String: Any],
             ] as [String: Any],
             "required": ["say", "tool", "input"],
         ]
@@ -410,7 +418,7 @@ final class PalLesson {
             "parameters": [
                 "type": "object",
                 "properties": [
-                    "steps": ["type": "array", "items": step, "description": "The lesson, in order. Usually 3 to 12 steps."] as [String: Any],
+                    "steps": ["type": "array", "items": step, "description": "The lesson, in order: as many steps as it takes, about 3 to 6 for a small idea and 8 to 20 for a diagram, a graph or a worked example."] as [String: Any],
                 ] as [String: Any],
                 "required": ["steps"],
             ] as [String: Any],

@@ -140,9 +140,9 @@ protocol PalPage: AnyObject {
     /// Sketches by hand in a box of `size`, with its top-left at `origin`
     /// (or in free space beside `place.near`, or in view): each stroke in
     /// the box's own coordinates (see `PalInk.sketch`), in `color` (or
-    /// their pen's) and `penWidth` (or as thick as theirs). Returns what
-    /// happened, for her.
-    func palDraw(_ strokes: [String], at origin: CGPoint?, size: CGSize, color: UIColor?, penWidth: CGFloat?, in place: PalPlace) -> (result: String, isError: Bool)
+    /// their pen's) and `penWidth` (or as thick as theirs), and then
+    /// `labels` by hand at its points. Returns what happened, for her.
+    func palDraw(_ strokes: [String], labels: [PalInk.SketchLabel], at origin: CGPoint?, size: CGSize, color: UIColor?, penWidth: CGFloat?, in place: PalPlace) -> (result: String, isError: Bool)
     func palMoveItem(_ id: UUID, to origin: CGPoint) -> String?
     func palResizeItem(_ id: UUID, width: CGFloat) -> String?
     func palEditText(_ id: UUID, text: String) -> String?

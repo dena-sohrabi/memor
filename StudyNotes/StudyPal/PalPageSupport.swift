@@ -358,6 +358,20 @@ enum PalInkReading {
     }
 }
 
+extension PalInk.Sketch {
+    /// The drawing with `labels` in her handwriting, written the way she
+    /// writes on this page (`style`): a little smaller than her notes (and
+    /// smaller still on a small drawing), in the drawing's `color` made easy
+    /// to read.
+    func labelled(_ labels: [PalInk.SketchLabel], style: PalInkReading.Style, color: UIColor) -> PalInk.Sketch {
+        guard !labels.isEmpty else { return self }
+        let letterHeight = min(style.letterHeight * 0.85, max(scale * 4.5, 8))
+        return labelled(labels, letterHeight: letterHeight, color: PalInkReading.readable(color)) {
+            PalInkReading.penWidth(style, letterHeight: $0, bold: false)
+        }
+    }
+}
+
 /// Pictures of a notebook page for the study pal: an area of it with its
 /// ink, pictures and typed notes on plain paper.
 @MainActor
