@@ -368,14 +368,16 @@ extension PalInk.Sketch {
     /// writes on this page (`style`): a little smaller than her notes (and
     /// smaller still on a small drawing), in the drawing's `color` made easy
     /// to read, clear of what's on the page (`strokes` and `boxes`). Never
-    /// much smaller than `readable`, the size that reads easily on screen.
+    /// much smaller than `readable`, the size that reads easily on screen,
+    /// even a label she gave a small size (a small note beside a small
+    /// picture came out too tiny to see).
     func labelled(_ labels: [PalInk.SketchLabel], style: PalInkReading.Style, color: UIColor, readable: CGFloat, clearOf strokes: [PKStroke], boxes: [CGRect]) -> PalInk.Sketch {
         guard !labels.isEmpty else { return self }
         let letterHeight = max(min(style.letterHeight * 0.85, max(scale * 4.5, 8)), readable * 0.85)
         let area = (self.strokes.isEmpty ? CGRect(origin: origin, size: CGSize(width: scale * 100, height: scale * 100)) : bounds)
             .insetBy(dx: -letterHeight * 12, dy: -letterHeight * 8)
         let clearance = PalClearance(strokes: strokes, boxes: boxes, near: area)
-        return labelled(labels, letterHeight: letterHeight, color: PalInkReading.readable(color), penWidth: {
+        return labelled(labels, letterHeight: letterHeight, smallest: readable * 0.85, color: PalInkReading.readable(color), penWidth: {
             PalInkReading.penWidth(style, letterHeight: $0, bold: false)
         }, clearance: clearance)
     }

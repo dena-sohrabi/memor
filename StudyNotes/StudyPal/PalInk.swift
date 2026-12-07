@@ -738,7 +738,9 @@ nonisolated enum PalInk {
         /// to the nearest clear place. `letterHeight` (page points) for
         /// labels that don't give their size; `penWidth` for writing that
         /// tall.
-        func labelled(_ labels: [SketchLabel], letterHeight: CGFloat, color: UIColor, penWidth: (CGFloat) -> CGFloat, clearance: PalClearance) -> Sketch {
+        /// `smallest`: the smallest a label may be, even one given a size
+        /// (the size that reads easily on screen).
+        func labelled(_ labels: [SketchLabel], letterHeight: CGFloat, smallest: CGFloat = 5, color: UIColor, penWidth: (CGFloat) -> CGFloat, clearance: PalClearance) -> Sketch {
             var strokes = self.strokes
             var bounds = self.strokes.isEmpty ? CGRect.null : self.bounds
             var clearance = clearance
@@ -748,7 +750,7 @@ nonisolated enum PalInk {
                 let text = label.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty, label.point.x.isFinite, label.point.y.isFinite else { continue }
                 var height = letterHeight
-                if let size = label.size, size.isFinite, size > 0 { height = min(max(size * scale, 5), 200) }
+                if let size = label.size, size.isFinite, size > 0 { height = min(max(size * scale, smallest, 5), 200) }
                 let size = PalInk.measure(text, letterHeight: height, maxWidth: nil)
                 guard size.width > 0 else { continue }
                 let point = page(label.point)

@@ -165,7 +165,7 @@ enum PalTools {
                                 "y": ["type": "number"],
                                 "side": ["type": ["string", "null"], "enum": (PalInk.SketchLabel.Side.allCases.map(\.rawValue) as [Any]) + [NSNull()],
                                          "description": "Where the label goes from its point: right (the default) or left of it, centered up and down (numbers on a y axis go left of their tick); above or below it, centered across (numbers on an x axis go below); or center, on it."] as [String: Any],
-                                "size": ["type": ["number", "null"], "description": "Height of its capital letters in the drawing's units. Null for the usual size, small and clear."],
+                                "size": ["type": ["number", "null"], "description": "Height of its capital letters in the drawing's units, for a bigger label (a title). Null for the usual size, small and clear; a label never comes out smaller than that, so small notes stay readable."],
                                 "to_x": ["type": ["number", "null"], "description": "The part it names, for a line from the label to it, the way a textbook labels a figure: the label set off to the side (x, y) and a line to the part (to_x, to_y). Null for no line."],
                                 "to_y": ["type": ["number", "null"]],
                                 "color": color,
