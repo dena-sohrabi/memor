@@ -546,7 +546,7 @@ final class PalBrain {
         }
 
         if checkIn {
-            parts.append(.text("No message from them: this is a check-in, your chance to step in on your own. \(text)\n\nDecide whether one thing would really help them learn right now. If so, do it and say it briefly. If not, reply with exactly \(Self.quietReply) and do nothing."))
+            parts.append(.text("No message from them: this is a check-in, your chance to step in on your own. \(text)\n\nDecide whether one thing would really help them learn right now. If so, do it, with at most one short line about the idea (not about what you added). If not, reply with exactly \(Self.quietReply) and do nothing."))
             return parts
         }
         if note {
