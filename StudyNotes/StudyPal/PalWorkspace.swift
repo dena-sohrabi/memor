@@ -113,6 +113,10 @@ protocol PalPage: AnyObject {
     func palMoveHandwriting(ids: [String], to origin: CGPoint, pageIndex: Int?) -> (result: String, isError: Bool)
     /// Scrolls and zooms to show an area (nil: everything on the page).
     func palShowArea(_ area: CGRect?, pageIndex: Int?) -> String?
+    /// Scrolls, without zooming, so `area` (page points) is in view, for
+    /// them to follow what she's writing; not while they're moving the
+    /// page themselves.
+    func palFollow(_ area: CGRect, pageIndex: Int?)
     /// Undoes or redoes the last change in this window, hers or the student's.
     func palUndo() -> Bool
     func palRedo() -> Bool

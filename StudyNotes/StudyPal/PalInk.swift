@@ -687,12 +687,18 @@ nonisolated enum PalInk {
         }
 
         /// The drawing with `labels` written on it by hand after its own
-        /// strokes, each beside its point. `letterHeight` (page points) for
+        /// strokes, each beside its point (with a line to the part it names,
+        /// if it has one). A label that would run into the drawing's lines,
+        /// another label or what's on the page already (`clearance`) moves
+        /// to the nearest clear place. `letterHeight` (page points) for
         /// labels that don't give their size; `penWidth` for writing that
         /// tall.
-        func labelled(_ labels: [SketchLabel], letterHeight: CGFloat, color: UIColor, penWidth: (CGFloat) -> CGFloat) -> Sketch {
+        func labelled(_ labels: [SketchLabel], letterHeight: CGFloat, color: UIColor, penWidth: (CGFloat) -> CGFloat, clearance: PalClearance) -> Sketch {
             var strokes = self.strokes
             var bounds = self.strokes.isEmpty ? CGRect.null : self.bounds
+            var clearance = clearance
+            clearance.add(self.strokes)
+            var random = SplitMix64(seed: UInt64.random(in: 1...UInt64.max))
             for label in labels {
                 let text = label.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty, label.point.x.isFinite, label.point.y.isFinite else { continue }
@@ -700,7 +706,7 @@ nonisolated enum PalInk {
                 if let size = label.size, size.isFinite, size > 0 { height = min(max(size * scale, 5), 200) }
                 let size = PalInk.measure(text, letterHeight: height, maxWidth: nil)
                 guard size.width > 0 else { continue }
-                let point = CGPoint(x: origin.x + label.point.x * scale, y: origin.y + label.point.y * scale)
+                let point = page(label.point)
                 let gap = height * 0.3
                 let corner: CGPoint = switch label.side {
                 case .right: CGPoint(x: point.x + gap, y: point.y - size.height / 2)
@@ -709,13 +715,34 @@ nonisolated enum PalInk {
                 case .below: CGPoint(x: point.x - size.width / 2, y: point.y + gap)
                 case .center: CGPoint(x: point.x - size.width / 2, y: point.y - size.height / 2)
                 }
-                let writing = PalInk.handwriting(text, origin: corner, letterHeight: height, maxWidth: nil, color: label.color ?? color,
+                // Clear of everything, a little room kept around it; one with
+                // a line to its part can go further.
+                let wanted = CGRect(origin: corner, size: size)
+                let target = label.target.flatMap { $0.x.isFinite && $0.y.isFinite ? page($0) : nil }
+                let placed = clearance.clearSpot(for: wanted, step: height * 0.3, rings: target == nil ? 8 : 14, margin: height * 0.12)
+                let writing = PalInk.handwriting(text, origin: placed.origin, letterHeight: height, maxWidth: nil, color: label.color ?? color,
                                                  penWidth: penWidth(height), seed: UInt64.random(in: 1...UInt64.max))
                 strokes += writing.strokes
                 bounds = bounds.union(writing.bounds)
+                clearance.add(placed)
+                // Its line, from beside the label to the part.
+                if let target {
+                    let start = PalInk.edge(of: placed.insetBy(dx: -gap, dy: -gap * 0.6), toward: target)
+                    if let start, PalInk.distance(start, target) > height * 0.5 {
+                        let pen = PalInk.byHand([[start, target]], color: label.color ?? color, penWidth: max(penWidth(height) * 0.75, 0.8), size: nil, random: &random)
+                        strokes += pen.strokes
+                        if let line = pen.bounds { bounds = bounds.union(line) }
+                        clearance.add(pen.strokes)
+                    }
+                }
             }
             guard !bounds.isNull else { return self }
             return Sketch(strokes: strokes, bounds: bounds, origin: origin, scale: scale, wasShrunk: wasShrunk)
+        }
+
+        /// A point of the drawing (its own units) on the page.
+        private func page(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: origin.x + point.x * scale, y: origin.y + point.y * scale)
         }
     }
 
@@ -739,6 +766,22 @@ nonisolated enum PalInk {
         var size: CGFloat?
         /// Nil for the drawing's color.
         var color: UIColor?
+        /// The part it names, in the drawing's own units, for a line from
+        /// the label to it (a label set off to the side, as in a textbook
+        /// figure). Nil for none.
+        var target: CGPoint?
+    }
+
+    /// Where a line from the middle of `rect` toward `point` leaves it. Nil
+    /// if `point` is inside it.
+    static func edge(of rect: CGRect, toward point: CGPoint) -> CGPoint? {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let dx = point.x - center.x, dy = point.y - center.y
+        let reachX = dx == 0 ? CGFloat.infinity : rect.width / 2 / abs(dx)
+        let reachY = dy == 0 ? CGFloat.infinity : rect.height / 2 / abs(dy)
+        let reach = min(reachX, reachY)
+        guard reach < 1 else { return nil }
+        return CGPoint(x: center.x + dx * reach, y: center.y + dy * reach)
     }
 
     /// Sketches by hand inside `box` (page points): a diagram, a graph, a simple picture.

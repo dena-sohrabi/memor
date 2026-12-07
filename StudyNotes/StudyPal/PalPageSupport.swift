@@ -316,8 +316,10 @@ enum PalInkReading {
     /// Bold is about half as thick again. Neither gets so thick for its
     /// size that the letters clog up.
     static func penWidth(_ style: Style, letterHeight: CGFloat, bold: Bool) -> CGFloat {
-        let matched = max(style.penWidth * letterHeight / max(style.letterHeight, 1), letterHeight * 0.13, 0.95)
-        guard bold else { return min(matched, max(letterHeight * 0.2, 0.95)) }
+        // Never thinner than a sixth of the letters' height: a thin pen
+        // came out faint, hard to see at some sizes and zooms.
+        let matched = max(style.penWidth * letterHeight / max(style.letterHeight, 1), letterHeight * 0.16, 1.1)
+        guard bold else { return min(matched, max(letterHeight * 0.21, 1.1)) }
         return min(max(matched * 1.55, letterHeight * 0.18, 1.35), max(letterHeight * 0.27, 1.35))
     }
 
@@ -362,13 +364,17 @@ extension PalInk.Sketch {
     /// The drawing with `labels` in her handwriting, written the way she
     /// writes on this page (`style`): a little smaller than her notes (and
     /// smaller still on a small drawing), in the drawing's `color` made easy
-    /// to read.
-    func labelled(_ labels: [PalInk.SketchLabel], style: PalInkReading.Style, color: UIColor) -> PalInk.Sketch {
+    /// to read, clear of what's on the page (`strokes` and `boxes`). Never
+    /// much smaller than `readable`, the size that reads easily on screen.
+    func labelled(_ labels: [PalInk.SketchLabel], style: PalInkReading.Style, color: UIColor, readable: CGFloat, clearOf strokes: [PKStroke], boxes: [CGRect]) -> PalInk.Sketch {
         guard !labels.isEmpty else { return self }
-        let letterHeight = min(style.letterHeight * 0.85, max(scale * 4.5, 8))
-        return labelled(labels, letterHeight: letterHeight, color: PalInkReading.readable(color)) {
+        let letterHeight = max(min(style.letterHeight * 0.85, max(scale * 4.5, 8)), readable * 0.85)
+        let area = (self.strokes.isEmpty ? CGRect(origin: origin, size: CGSize(width: scale * 100, height: scale * 100)) : bounds)
+            .insetBy(dx: -letterHeight * 12, dy: -letterHeight * 8)
+        let clearance = PalClearance(strokes: strokes, boxes: boxes, near: area)
+        return labelled(labels, letterHeight: letterHeight, color: PalInkReading.readable(color), penWidth: {
             PalInkReading.penWidth(style, letterHeight: $0, bold: false)
-        }
+        }, clearance: clearance)
     }
 }
 
@@ -443,14 +449,113 @@ enum PalRender {
     }
 }
 
+/// Following the study pal as she works: how far to scroll to show what
+/// she's writing.
+enum PalFollow {
+    /// How far to move the view (in the coordinates of `view`, the part of
+    /// the screen that's comfortable to read) so `target` is in it: none if
+    /// it already is. Going down the page, it comes to about a third of the
+    /// way down, leaving room for what she writes next; taller than the
+    /// view, its top shows.
+    static func shift(toShow target: CGRect, in view: CGRect) -> CGPoint {
+        guard !target.isNull, target.minX.isFinite, target.minY.isFinite, view.width > 40, view.height > 40 else { return .zero }
+        var shift = CGPoint.zero
+        if target.minY < view.minY || target.maxY > view.maxY {
+            let top = view.minY + min(view.height * 0.3, max(view.height - target.height, 0))
+            shift.y = target.minY - top
+        }
+        if target.width > view.width || target.minX < view.minX {
+            shift.x = target.minX - view.minX
+        } else if target.maxX > view.maxX {
+            shift.x = target.maxX - view.maxX
+        }
+        return shift
+    }
+}
+
+/// What's already on a page around an area, so new writing can keep clear
+/// of it: ink as points along its strokes (so a long curve only takes the
+/// space its line runs through, not its whole box), and typed notes,
+/// pictures and print as boxes.
+struct PalClearance {
+    private var points: [CGPoint] = []
+    private var boxes: [CGRect] = []
+
+    init() {}
+
+    /// What's in `area`: `strokes`' ink, and `boxes`.
+    init(strokes: [PKStroke], boxes: [CGRect], near area: CGRect) {
+        add(strokes, near: area)
+        self.boxes = boxes.filter { !$0.isNull && !$0.isEmpty && $0.intersects(area) }
+    }
+
+    mutating func add(_ strokes: [PKStroke], near area: CGRect = .infinite) {
+        for stroke in strokes where stroke.renderBounds.intersects(area) {
+            for point in stroke.path.interpolatedPoints(by: .distance(2)) {
+                let location = point.location.applying(stroke.transform)
+                if area.contains(location) { points.append(location) }
+            }
+        }
+    }
+
+    mutating func add(_ box: CGRect) {
+        guard !box.isNull, !box.isEmpty else { return }
+        boxes.append(box)
+    }
+
+    /// The place for `rect` nearest to it that nothing covers, moving it in
+    /// steps of `step` up to `rings` steps away; the least covered place if
+    /// none is clear. `rect` itself if it's clear. `margin` is room kept
+    /// around it.
+    func clearSpot(for rect: CGRect, step: CGFloat, rings: Int, margin: CGFloat = 0) -> CGRect {
+        guard step > 0, step.isFinite, rings > 0 else { return rect }
+        let reach = step * CGFloat(rings) + margin
+        let around = rect.insetBy(dx: -reach, dy: -reach)
+        let nearPoints = points.filter { around.contains($0) }
+        let nearBoxes = boxes.filter { $0.intersects(around) }
+        func cost(_ candidate: CGRect) -> CGFloat {
+            let room = candidate.insetBy(dx: -margin, dy: -margin)
+            var cost: CGFloat = 0
+            for point in nearPoints where room.contains(point) { cost += 1 }
+            for box in nearBoxes {
+                let overlap = box.intersection(room)
+                // About as much as the ink of a line across it.
+                if !overlap.isNull { cost += overlap.width * overlap.height / 4 }
+            }
+            return cost
+        }
+        var best = (rect: rect, cost: cost(rect))
+        guard best.cost > 0 else { return rect }
+        for ring in 1...rings {
+            var clear: (rect: CGRect, distance: CGFloat)?
+            for row in -ring...ring {
+                for column in -ring...ring where max(abs(row), abs(column)) == ring {
+                    let dx = CGFloat(column) * step, dy = CGFloat(row) * step
+                    let candidate = rect.offsetBy(dx: dx, dy: dy)
+                    let covered = cost(candidate)
+                    if covered == 0 {
+                        let distance = hypot(dx, dy)
+                        if distance < clear?.distance ?? .infinity { clear = (candidate, distance) }
+                    } else if covered < best.cost {
+                        best = (candidate, covered)
+                    }
+                }
+            }
+            if let clear { return clear.rect }
+        }
+        return best.rect
+    }
+}
+
 /// A free spot on a page for something new: as close as it can to where
 /// it's wanted, on screen, covering nothing that's there.
 enum PalSpot {
     /// The top-left corner for something of `size`. `taken` is everything
     /// on the page; `preferred` where it would ideally go. `allowed`, when
     /// given, says where things may go at all (on a notebook's paper sheets
-    /// in Pages mode).
-    static func find(for size: CGSize, preferred: CGPoint, visible: CGRect, taken: [CGRect], below fallbackY: CGFloat, allowed: ((CGRect) -> Bool)? = nil) -> CGPoint {
+    /// in Pages mode). With `prefersScreen` off (a lesson going down the
+    /// page, which the view follows), a spot off screen is as good as one on it.
+    static func find(for size: CGSize, preferred: CGPoint, visible: CGRect, taken: [CGRect], below fallbackY: CGFloat, prefersScreen: Bool = true, allowed: ((CGRect) -> Bool)? = nil) -> CGPoint {
         let blocked = taken.filter { !$0.isNull && !$0.isEmpty }.map { $0.insetBy(dx: -16, dy: -16) }
         let onScreen = visible.insetBy(dx: 12, dy: 12)
         // Spots on a grid around the preferred one, up to a screen and a
@@ -466,7 +571,7 @@ enum PalSpot {
                 var cost = hypot(origin.x - preferred.x, origin.y - preferred.y)
                 if origin.x < preferred.x - 1 { cost *= 1.4 }
                 if origin.y < preferred.y - 1 { cost *= 1.2 }
-                if !onScreen.contains(CGRect(origin: origin, size: size)) { cost += 1_500 }
+                if prefersScreen, !onScreen.contains(CGRect(origin: origin, size: size)) { cost += 1_500 }
                 candidates.append((origin, cost))
             }
         }
