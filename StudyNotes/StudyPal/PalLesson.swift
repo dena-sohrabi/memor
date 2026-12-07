@@ -300,9 +300,9 @@ final class PalLesson {
         guard !outcome.isError else { return }
         if outcome.changedPage { changedPage = true }
         guard Self.placingTools.contains(tool) else { return }
-        var placed = Self.frame(in: text)
-        if placed == nil, tool == "add_note", let id = Self.noteID(in: text), let page = Self.page(for: tool, input: input) {
-            placed = Self.frame(ofItem: id, on: page, pageIndex: Self.number(input["pdf_page"]).map { Int($0) - 1 })
+        var placed = PalTools.placedFrame(in: text)
+        if placed == nil, tool == "add_note", let id = PalTools.noteID(in: text), let page = Self.page(for: tool, input: input) {
+            placed = PalTools.itemFrame(id, on: page, pageIndex: Self.number(input["pdf_page"]).map { Int($0) - 1 })
         }
         guard let frame = placed else { return }
         lastPlaced = (frame, key)
@@ -327,20 +327,6 @@ final class PalLesson {
         return workspace.focusedPage ?? workspace.visiblePages.first
     }
 
-    /// The last "x 12, y 34, width 56, height 78" in what a tool said:
-    /// where the thing it put on the page went. (Memor's page tools all say
-    /// it that way; a clip says the PDF's area first and then where it went.)
-    private static func frame(in text: String) -> CGRect? {
-        guard let regex = try? NSRegularExpression(pattern: #"x (-?\d+(?:\.\d+)?), y (-?\d+(?:\.\d+)?), width (\d+(?:\.\d+)?), height (\d+(?:\.\d+)?)"#),
-              let match = regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).last else { return nil }
-        let values = (1...4).compactMap { index -> CGFloat? in
-            guard let range = Range(match.range(at: index), in: text), let value = Double(text[range]) else { return nil }
-            return CGFloat(value)
-        }
-        guard values.count == 4 else { return nil }
-        return CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
-    }
-
     /// Where a drawing's (0, 0) went and how big its units are, from what
     /// `draw` said ("x = 120.0 + 1.5 × u, y = 300.0 + 1.5 × v").
     private static func drawingMap(in text: String) -> (origin: CGPoint, scale: CGFloat)? {
@@ -352,23 +338,6 @@ final class PalLesson {
         }
         guard values.count == 4, values[1] > 0 else { return nil }
         return (CGPoint(x: values[0], y: values[2]), values[1])
-    }
-
-    private static func noteID(in text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: #"id ([0-9A-Fa-f-]{36})"#),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              let range = Range(match.range(at: 1), in: text) else { return nil }
-        return String(text[range])
-    }
-
-    /// Where a typed note or picture is, from the page's own list.
-    private static func frame(ofItem id: String, on page: PalPage, pageIndex: Int?) -> CGRect? {
-        guard let object = (try? JSONSerialization.jsonObject(with: Data(page.palItems(pageIndex: pageIndex).utf8))) as? [String: Any],
-              let items = object["items"] as? [[String: Any]],
-              let item = items.first(where: { ($0["id"] as? String)?.caseInsensitiveCompare(id) == .orderedSame }),
-              let x = number(item["x"]), let y = number(item["y"]),
-              let width = number(item["width"]), let height = number(item["height"]) else { return nil }
-        return CGRect(x: x, y: y, width: width, height: height)
     }
 
     private static func number(_ value: Any?) -> Double? {

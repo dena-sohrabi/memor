@@ -1216,17 +1216,50 @@ extension PDFReaderController: PalPage {
             palPlaced = []
         }
         let page = CGRect(origin: .zero, size: pageSize(index))
-        var taken = textLines(on: index)
+        var taken = printAndItems(on: index)
         taken += ink(on: index).strokes.map(\.renderBounds)
-        taken += (item.textBoxes ?? []).filter { !$0.isDeleted && $0.pageIndex == index }
-            .map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: textBoxes.height(of: $0.id)) }
-        taken += images.frames(on: index)
         taken += palPlaced
         let preferred = place.preferredSpot(for: size, besideGap: 12) ?? CGPoint(x: 40, y: 60)
         let spot = PalSpot.find(for: size, preferred: preferred, visible: page, taken: taken, below: page.maxY - size.height - 8)
         let kept = clamped(spot, size: size, on: index)
         palPlaced.append(CGRect(origin: kept, size: size))
         return kept
+    }
+
+    /// Where a page's print, typed notes and pictures are, in page points.
+    private func printAndItems(on index: Int) -> [CGRect] {
+        var frames = textLines(on: index)
+        frames += (item.textBoxes ?? []).filter { !$0.isDeleted && $0.pageIndex == index }
+            .map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: textBoxes.height(of: $0.id)) }
+        frames += images.frames(on: index)
+        return frames
+    }
+
+    /// How tall writing has to be, in page points, to read easily on
+    /// screen at this zoom.
+    private var readableLetterHeight: CGFloat {
+        11 / max(pdfView.scaleFactor, 0.05)
+    }
+
+    func palFollow(_ area: CGRect, pageIndex index: Int?) {
+        let index = pageIndex(index)
+        guard view.window != nil, let page = document.page(at: index),
+              let scroller = pdfView.firstSubview(ofType: UIScrollView.self),
+              !scroller.isTracking, !scroller.isDragging, !scroller.isDecelerating, !scroller.isZooming else { return }
+        // From page points (top-left) to PDF space (y grows up), then to the scroller.
+        let box = page.bounds(for: .cropBox)
+        let rect = CGRect(x: box.minX + area.minX, y: box.maxY - area.maxY, width: area.width, height: area.height)
+        let target = pdfView.convert(pdfView.convert(rect, from: page), to: scroller)
+        let safe = scroller.safeAreaInsets
+        let comfortable = scroller.bounds.inset(by: UIEdgeInsets(top: safe.top + 70, left: safe.left + 30, bottom: safe.bottom + 130, right: safe.right + 30))
+        let shift = PalFollow.shift(toShow: target, in: comfortable)
+        guard shift != .zero else { return }
+        let inset = scroller.adjustedContentInset
+        let size = scroller.contentSize
+        var offset = scroller.contentOffset
+        offset.x = min(max(offset.x + shift.x, -inset.left), max(size.width - scroller.bounds.width + inset.right, -inset.left))
+        offset.y = min(max(offset.y + shift.y, -inset.top), max(size.height - scroller.bounds.height + inset.bottom, -inset.top))
+        scroller.setContentOffset(offset, animated: true)
     }
 
     func palAddText(_ text: String, at origin: CGPoint?, color: UIColor?, in place: PalPlace) -> UUID? {
@@ -1288,9 +1321,21 @@ extension PDFReaderController: PalPage {
             maxWidth = nil
             placeName = " \(tucked.note)"
         } else {
+            // Never so small it's hard to read on screen.
+            height = min(max(height, readableLetterHeight), 80)
             let width = max(min(page.width * 0.4, height * 40), height * 8)
             let size = PalInk.measure(text, letterHeight: height, maxWidth: width)
-            spot = origin ?? freeSpot(for: CGSize(width: size.width + 6, height: size.height + 6), on: index, in: place)
+            let area = CGSize(width: size.width + 6, height: size.height + 6)
+            if let origin {
+                // A spot she picked can land on the print or on writing:
+                // the nearest clear one instead.
+                let wanted = CGRect(origin: origin, size: area)
+                let clearance = PalClearance(strokes: overlay.canvasView.drawing.strokes, boxes: printAndItems(on: index),
+                                             near: wanted.insetBy(dx: -height * 8, dy: -height * 8))
+                spot = clamped(clearance.clearSpot(for: wanted, step: height * 0.5, rings: 10, margin: -2).origin, size: area, on: index)
+            } else {
+                spot = freeSpot(for: area, on: index, in: place)
+            }
             maxWidth = width
         }
         let writing = PalInk.handwriting(
@@ -1409,9 +1454,10 @@ extension PDFReaderController: PalPage {
             strokes,
             in: CGRect(origin: spot, size: size),
             color: color ?? style.color,
-            penWidth: penWidth ?? max(style.penWidth, 1.6),
+            penWidth: penWidth ?? max(style.penWidth, 1.6, 1.8 / max(pdfView.scaleFactor, 0.05)),
             seed: UInt64.random(in: 1...UInt64.max)
-        ).labelled(labels, style: style, color: color ?? style.color)
+        ).labelled(labels, style: style, color: color ?? style.color, readable: readableLetterHeight,
+                   clearOf: overlay.canvasView.drawing.strokes, boxes: printAndItems(on: index))
         guard !sketch.strokes.isEmpty else {
             return ("There was nothing to draw. Give each stroke as pen commands (M 10 10 L 50 50) or as x y numbers.", true)
         }

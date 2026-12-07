@@ -145,7 +145,7 @@ enum PalTools {
                       "to_y": ["type": ["number", "null"]],
                       "color": color]),
             function("draw",
-                     "Draw by hand on the page, in ink: a diagram, a graph, a sketch or a simple picture (a cell, a circuit, a triangle with its angles, boxes joined by arrows, a little plant). Give a box on the page to draw in, and the strokes inside it in the box's own coordinates: its longer side runs from 0 to 100 and the other side in proportion (a box 300 wide and 150 tall runs x 0–100, y 0–50), with y growing down. Each stroke is one pen line, as pen commands: M x y moves the pen, L x y draws a straight line, H x and V y go straight across or down to there, Q cx cy x y and C c1x c1y c2x c2y x y draw curves, A cx cy rx ry start sweep draws part of an ellipse (in degrees, 0 at the right and 90 at the bottom; on its own, A cx cy rx ry 0 360 is a whole ellipse), Z closes the shape. Or give just numbers, x y x y …, for a smooth freehand line through those points. Keep it simple and clear, like a good student's sketch. Label it in the same call with labels, written by hand right after the strokes, each beside a point of the drawing in the same coordinates: the numbers along an axis and its name, the names of parts, values, a short note at a peak. A dashed line is short pieces (M 0 40 H 3 M 6 40 H 9 …). The result says where the drawing's points are on the page. Afterwards look_at it to check, unless it's part of a lesson (teach).",
+                     "Draw by hand on the page, in ink: a diagram, a graph, a sketch or a simple picture (a cell, a circuit, a triangle with its angles, boxes joined by arrows, a little plant). Give a box on the page to draw in, and the strokes inside it in the box's own coordinates: its longer side runs from 0 to 100 and the other side in proportion (a box 300 wide and 150 tall runs x 0–100, y 0–50), with y growing down. Each stroke is one pen line, as pen commands: M x y moves the pen, L x y draws a straight line, H x and V y go straight across or down to there, Q cx cy x y and C c1x c1y c2x c2y x y draw curves, A cx cy rx ry start sweep draws part of an ellipse (in degrees, 0 at the right and 90 at the bottom; on its own, A cx cy rx ry 0 360 is a whole ellipse), Z closes the shape. Or give just numbers, x y x y …, for a smooth freehand line through those points. Draw it the way a good teacher draws on the board: the real shapes of things, recognizable at a glance, not boxes standing in for them (boxes and arrows only for a flowchart). Outline with curves (C, Q, or freehand points; points that end where they began make a smooth closed shape), ellipses and arcs, then the telling details inside. Label it in the same call with labels, written by hand right after the strokes, each beside a point of the drawing in the same coordinates: the numbers along an axis and its name, the names of parts (set off to the side with a line to the part, lined up in a column, like a textbook figure), values, a short note at a peak. Labels never overlap: each moves to the nearest clear place. A dashed line is short pieces (M 0 40 H 3 M 6 40 H 9 …). The result says where the drawing's points are on the page. Afterwards look_at it to check, unless it's part of a lesson (teach).",
                      ["page": page, "pdf_page": pdfPage,
                       "x": ["type": ["number", "null"], "description": "Left edge of the box, in page points. Null to let Memor find a free spot beside what they circled, or in view."],
                       "y": ["type": ["number", "null"], "description": "Top edge of the box, in page points. Null together with x."],
@@ -164,9 +164,11 @@ enum PalTools {
                                 "side": ["type": ["string", "null"], "enum": (PalInk.SketchLabel.Side.allCases.map(\.rawValue) as [Any]) + [NSNull()],
                                          "description": "Where the label goes from its point: right (the default) or left of it, centered up and down (numbers on a y axis go left of their tick); above or below it, centered across (numbers on an x axis go below); or center, on it."] as [String: Any],
                                 "size": ["type": ["number", "null"], "description": "Height of its capital letters in the drawing's units. Null for the usual size, small and clear."],
+                                "to_x": ["type": ["number", "null"], "description": "The part it names, for a line from the label to it, the way a textbook labels a figure: the label set off to the side (x, y) and a line to the part (to_x, to_y). Null for no line."],
+                                "to_y": ["type": ["number", "null"]],
                                 "color": color,
                             ] as [String: Any],
-                            "required": ["text", "x", "y", "side", "size", "color"],
+                            "required": ["text", "x", "y", "side", "size", "to_x", "to_y", "color"],
                             "additionalProperties": false,
                         ] as [String: Any],
                       ] as [String: Any],
@@ -372,6 +374,10 @@ enum PalTools {
         }
         let place = placement(for: input, on: page, context: context)
         let outcome = runOnPage(name, input, page: page, place: place)
+        // The view follows what she's writing, so they can watch it.
+        if !outcome.isError, let shown = shownFrame(name, input, outcome, on: page, pageIndex: place.pageIndex) {
+            page.palFollow(shown, pageIndex: place.pageIndex)
+        }
         // Her hand writes it out on the page before she goes on, so what
         // she does next (a look to check it) sees it there.
         if PalHand.shared.isWriting { await PalHand.shared.finished() }
@@ -533,6 +539,49 @@ enum PalTools {
 
     // MARK: Tools
 
+    /// Where something she just put on a page went, to show them.
+    private static func shownFrame(_ name: String, _ input: [String: Any], _ outcome: Outcome, on page: PalPage, pageIndex: Int?) -> CGRect? {
+        let text = outcome.output as? String ?? ""
+        switch name {
+        case "write_by_hand", "draw": return placedFrame(in: text)
+        case "mark": return placedFrame(in: text) ?? area(input)
+        case "add_note": return noteID(in: text).flatMap { itemFrame($0, on: page, pageIndex: pageIndex) }
+        default: return nil
+        }
+    }
+
+    /// The last "x 12, y 34, width 56, height 78" in what a tool said:
+    /// where the thing it put on the page went. (Memor's page tools all say
+    /// it that way; a clip says the PDF's area first and then where it went.)
+    static func placedFrame(in text: String) -> CGRect? {
+        guard let regex = try? NSRegularExpression(pattern: #"x (-?\d+(?:\.\d+)?), y (-?\d+(?:\.\d+)?), width (\d+(?:\.\d+)?), height (\d+(?:\.\d+)?)"#),
+              let match = regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).last else { return nil }
+        let values = (1...4).compactMap { index -> CGFloat? in
+            guard let range = Range(match.range(at: index), in: text), let value = Double(text[range]) else { return nil }
+            return CGFloat(value)
+        }
+        guard values.count == 4 else { return nil }
+        return CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
+    }
+
+    /// A typed note's id, from what add_note said.
+    static func noteID(in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: #"id ([0-9A-Fa-f-]{36})"#),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[range])
+    }
+
+    /// Where a typed note or picture is, from the page's own list.
+    static func itemFrame(_ id: String, on page: PalPage, pageIndex: Int?) -> CGRect? {
+        guard let object = (try? JSONSerialization.jsonObject(with: Data(page.palItems(pageIndex: pageIndex).utf8))) as? [String: Any],
+              let items = object["items"] as? [[String: Any]],
+              let item = items.first(where: { ($0["id"] as? String)?.caseInsensitiveCompare(id) == .orderedSame }),
+              let x = number(item["x"]), let y = number(item["y"]),
+              let width = number(item["width"]), let height = number(item["height"]) else { return nil }
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
     /// An area from x, y, width and height, if all four are given.
     private static func area(_ input: [String: Any]) -> CGRect? {
         guard let x = number(input["x"]), let y = number(input["y"]),
@@ -593,6 +642,8 @@ enum PalTools {
                   let added = page.palAddImage(prepared, at: point(input["x"], input["y"]), width: number(input["width"]).map { CGFloat($0) }, in: place) else {
                 return .text("Couldn't add the picture. The page may have closed.", isError: true)
             }
+            // Shown when it arrives, unless she's writing somewhere else now.
+            if !PalHand.shared.isWriting { page.palFollow(added.frame, pageIndex: place.pageIndex) }
             let outcome = Outcome.text("Added a picture with id \(added.id.uuidString) \(spot(of: added.frame, on: page, place: place)).", changedPage: true)
             record("add_image_from_web", input, outcome, on: page, pageIndex: place.pageIndex)
             return outcome
@@ -617,6 +668,8 @@ enum PalTools {
                   let added = page.palAddImage(prepared, at: point(input["x"], input["y"]), width: number(input["width"]).map { CGFloat($0) }, in: place) else {
                 return .text("Couldn't add the picture. The page may have closed.", isError: true)
             }
+            // Shown when it arrives, unless she's writing somewhere else now.
+            if !PalHand.shared.isWriting { page.palFollow(added.frame, pageIndex: place.pageIndex) }
             let outcome = Outcome.text("Drew a picture and added it with id \(added.id.uuidString) \(spot(of: added.frame, on: page, place: place)).", changedPage: true)
             record("draw_picture", input, outcome, on: page, pageIndex: place.pageIndex)
             return outcome
@@ -711,6 +764,7 @@ enum PalTools {
             return .text("Couldn't add the clip. The notebook page may have closed.", isError: true)
         }
         let what = "page \(pageNumber) of “\(source.title)”, area \(describe(clip.area))"
+        page.palFollow(added.frame, pageIndex: nil)
         let outcome = Outcome.text("Copied \(what) onto \(PalWorkspace.shared.shortID(of: page)) as a picture with id \(added.id.uuidString) at \(describe(added.frame)).", changedPage: true)
         record("clip_from_pdf", ["description": what, "x": added.frame.minX, "y": added.frame.minY], outcome, on: page, pageIndex: nil)
         return outcome
@@ -917,7 +971,8 @@ enum PalTools {
                 point: spot,
                 side: string(item["side"]).flatMap { PalInk.SketchLabel.Side(rawValue: $0.lowercased()) } ?? .right,
                 size: number(item["size"]).map { CGFloat($0) },
-                color: PalColor.parse(string(item["color"])).map(PalInkReading.readable)
+                color: PalColor.parse(string(item["color"])).map(PalInkReading.readable),
+                target: point(item["to_x"], item["to_y"])
             )
         }
     }
