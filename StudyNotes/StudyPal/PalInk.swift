@@ -944,13 +944,13 @@ nonisolated enum PalInk {
             // Lines as easy to see as her writing: a pale one goes deeper.
             let lineColor = PalInkReading.readable(style.color ?? color)
             let closed = item.paths.filter { $0.count > 2 }
-            if let wash = style.fill ?? (style.fillsWithLineColor ? lineColor : nil), !closed.isEmpty {
+            if let wash = style.fill ?? (style.fillsWithLineColor ? lineColor : nil), !closed.isEmpty, let paint = pigment(wash) {
                 let size = closed.flatMap { $0 }.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
                 let brush = min(max(min(size.width, size.height) / 5, penWidth * 3, 3), 22)
                 // A painter's slant, a little different each time.
                 let slant = (-20 + 8 * random.signed()) * .pi / 180
                 let across = CGVector(dx: -sin(slant), dy: cos(slant))
-                pen.ink = PKInk(.watercolor, color: pigment(wash))
+                pen.ink = PKInk(.watercolor, color: paint)
                 pen.width = brush
                 for line in brushLines(closed, width: brush, across: across) {
                     handLine(line, size: brush * 6, pen: &pen, random: &random)
@@ -959,7 +959,7 @@ nonisolated enum PalInk {
                 if let shade = style.shade {
                     // Two layers toward the shadow side: a soft one, and a
                     // deeper one at the edge, for a sense of its roundness.
-                    pen.ink = PKInk(.watercolor, color: deeper(pigment(wash)))
+                    pen.ink = PKInk(.watercolor, color: deeper(paint))
                     pen.width = brush * 0.8
                     for from in [0.5, 0.78] as [CGFloat] {
                         for line in brushLines(closed, width: brush * 0.8, across: shade, from: from) {
@@ -1076,13 +1076,14 @@ nonisolated enum PalInk {
     /// The paint for a wash meant to show as `color`. Watercolor goes on
     /// see-through, so a pale color (the soft tints she's asked for) is
     /// mixed richer and deeper, in the same hue, or it hardly shows on white
-    /// paper: her brush moved, and nothing seemed to be there.
-    private static func pigment(_ color: UIColor) -> UIColor {
+    /// paper: her brush moved, and nothing seemed to be there. Nil for
+    /// near-white, which would show as nothing at all: no wash.
+    private static func pigment(_ color: UIColor) -> UIColor? {
         guard PalInkReading.lightness(of: color) > 0.6 else { return color }
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
         guard color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else { return color }
-        // A pale gray: a soft gray wash.
-        guard saturation > 0.08 else { return UIColor(white: 0.6, alpha: 1) }
+        // Near white: nothing to see. A pale gray: a soft gray wash.
+        guard saturation > 0.08 else { return brightness > 0.93 ? nil : UIColor(white: 0.6, alpha: 1) }
         let richer = max(saturation, 0.42)
         var level = min(brightness, 0.9)
         var mixed = UIColor(hue: hue, saturation: richer, brightness: level, alpha: 1)

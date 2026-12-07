@@ -1336,7 +1336,7 @@ extension NotebookCanvasController: PalPage {
             return ("`text` and `line` work on PDF pages. On a notebook page, give the area to mark (x, y, width and height).", true)
         }
         let style = PalInkReading.style(of: canvasView.drawing, fallbackHeight: 20 / max(canvasView.zoomScale, 0.05))
-        let strokes = PalInk.mark(mark, around: rect, to: to, color: color ?? PalColor.red, penWidth: max(style.penWidth, 2), seed: UInt64.random(in: 1...UInt64.max))
+        let strokes = PalInk.mark(mark, around: rect, to: to, color: PalInkReading.readable(color ?? PalColor.red), penWidth: max(style.penWidth, 2), seed: UInt64.random(in: 1...UInt64.max))
         guard !strokes.isEmpty else { return ("Couldn't draw that mark.", true) }
         PalInkEditing.add(strokes, to: canvasView, actionName: "Mark")
         return ("Marked it.", false)

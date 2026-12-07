@@ -1429,7 +1429,8 @@ extension PDFReaderController: PalPage {
 
         let style = PalInkReading.style(of: overlay.canvasView.drawing, fallbackHeight: 10)
         let penWidth = max(style.penWidth, 1.6)
-        let paint = color ?? PalColor.red
+        // As easy to see as her writing: a pale color goes deeper.
+        let paint = PalInkReading.readable(color ?? PalColor.red)
         let all = pieces.dropFirst().reduce(first.rect) { $0.union($1.rect) }
         // Lines under or through each line of it; one mark around all of
         // it; a tick or cross after its last line.
