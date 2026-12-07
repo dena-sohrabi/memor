@@ -22,8 +22,10 @@ enum ClaudeClient {
     /// Opt-in server-side fallback (if a safety classifier declines, the API
     /// retries on a fallback model within the same request), and the
     /// controls that let a reply's thinking be dropped rather than fail the
-    /// request if the history ever doesn't match.
-    private static let betas = "server-side-fallback-2026-07-01,thinking-binding-controls-2026-08-01"
+    /// request if the history ever doesn't match, and effort notes in a
+    /// talk (a turn said out loud is answered at a lower effort without the
+    /// cache starting over).
+    private static let betas = "server-side-fallback-2026-07-01,thinking-binding-controls-2026-08-01,mid-conversation-output-config-2026-07-01"
     private static let messagesURL = URL(string: "https://api.anthropic.com/v1/messages")!
     private static let modelsURL = URL(string: "https://api.anthropic.com/v1/models")!
 

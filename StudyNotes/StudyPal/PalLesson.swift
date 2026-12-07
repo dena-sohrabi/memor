@@ -22,6 +22,12 @@ import UIKit
 /// one before (`PalPlace.under`), unless she says where. A diagram can grow
 /// over several steps, with labels at its own coordinates, and a mark with
 /// no place marks what she just wrote.
+///
+/// Like a tutor going from the book to the board and back, a step can turn
+/// to the board (`turn_to`): a fresh page in her Board notebook, on their
+/// screen, to explain on with room; and back to the book, the page the
+/// lesson started on, to point at what it says now that it makes sense or
+/// tuck a summary beside it.
 @MainActor
 final class PalLesson {
     static let toolName = "teach"
@@ -45,13 +51,16 @@ final class PalLesson {
 
     /// The tools a step can use: the ones that put something on the page,
     /// or show it.
-    private static let stepTools: Set<String> = ["write_by_hand", "draw", "mark", "add_note", "highlight_text", "show_area", "clip_from_pdf", "add_image_from_web", "draw_picture"]
+    private static let stepTools: Set<String> = ["write_by_hand", "draw", "mark", "add_note", "highlight_text", "show_area", "clip_from_pdf", "add_image_from_web", "draw_picture", turnTool]
+    /// The step that turns to the board, or back to the book: the lesson's
+    /// own, not one of her tools.
+    private static let turnTool = "turn_to"
     /// Tools that put something new in a free spot.
     private static let placingTools: Set<String> = ["write_by_hand", "add_note", "draw", "add_image_from_web", "draw_picture", "clip_from_pdf"]
     /// Tools that take a while: they go on without holding up the lesson.
     private static let slowTools: Set<String> = ["add_image_from_web", "draw_picture"]
 
-    private let context: PalTools.Context
+    private var context: PalTools.Context
     private let voice: Voice
     private var scanner = PalStepScanner()
     private var steps: [Step] = []
@@ -81,6 +90,19 @@ final class PalLesson {
     /// The last drawing: where its (0, 0) is, how big one of its units is,
     /// the box it was drawn in, and where all its parts are.
     private var lastDrawing: (origin: CGPoint, scale: CGFloat, box: CGSize, page: String, frame: CGRect)?
+
+    /// The page the lesson started on, once it's turned to the board: what
+    /// it turns back to.
+    private var book: (stableID: UUID, itemID: UUID, kind: PalPageKind, pageInView: Int?, circle: PalCircle?)?
+    /// Her board page in this lesson: turning to the board again comes back
+    /// to it.
+    private var board: (notebook: UUID, page: UUID)?
+    /// The page the lesson last turned to: steps that don't say which page
+    /// go on it.
+    private weak var turnedTo: PalPage?
+    /// On a fresh board, a line across the top of the view: the first thing
+    /// goes under it, top left, like on a clean board.
+    private var boardTop: (frame: CGRect, page: String)?
 
     init(context: PalTools.Context, voice: Voice) {
         self.context = context
@@ -229,11 +251,18 @@ final class PalLesson {
             results[number] = "Didn't work: \(tool) can't be a lesson step. Use it on its own."
             return
         }
+        if tool == Self.turnTool {
+            await turn(step.input, number: number)
+            return
+        }
         var input = step.input
         var context = self.context
+        pinPage(tool, &input)
         let page = Self.page(for: tool, input: input)
-        let key = page.map { "\($0.palPageID.uuidString) \(Self.number(input["pdf_page"]).map { String(Int($0)) } ?? "")" } ?? ""
-        let previous = lastBlock?.page == key ? lastBlock?.frame : nil
+        let key = page.map { Self.key($0, pdfPage: input["pdf_page"]) } ?? ""
+        // On a fresh board, from its top.
+        let fromTop = lastBlock?.page != key && boardTop?.page == key
+        let previous = lastBlock?.page == key ? lastBlock?.frame : fromTop ? boardTop?.frame : nil
         let lastThing = lastPlaced?.page == key ? lastPlaced?.frame : nil
         let drawing = lastDrawing?.page == key ? lastDrawing : nil
 
@@ -255,7 +284,7 @@ final class PalLesson {
             input["width"] = Double(drawing.box.width * fit)
             input["height"] = Double(drawing.box.height * fit)
         } else if Self.placingTools.contains(tool), !hasSpot, !isTucked, let previous {
-            if beside {
+            if beside, !fromTop {
                 context.beside = previous
             } else {
                 context.under = previous
@@ -315,6 +344,122 @@ final class PalLesson {
         }
     }
 
+    // MARK: The board and the book
+
+    /// A `turn_to` step: to the board (a fresh page to explain on, on their
+    /// screen; the same one if the lesson's been there), or back to the
+    /// book (the page the lesson started on).
+    private func turn(_ input: [String: Any], number: Int) async {
+        let to = (Self.text(input["to"]) ?? "").lowercased()
+        guard to == "board" || to == "book" else {
+            results[number] = "Didn't work: turn_to's `to` is \"board\" or \"book\"."
+            return
+        }
+        // A picture still on its way goes up before she turns away.
+        if !pictures.isEmpty {
+            voice.activity(PalTools.status(for: "draw_picture"))
+            for picture in pictures { await picture.value }
+            voice.activity(nil)
+        }
+        guard !isStopped else { return }
+        let workspace = PalWorkspace.shared
+        if to == "board" {
+            if book == nil, let here = turnedTo ?? workspace.focusedPage ?? workspace.visiblePages.first {
+                let circle = context.circle?.pageID == here.palPageID ? context.circle : nil
+                book = (here.palStableID, here.palItemID, here.palKind, here.palPageInView, circle)
+            }
+            let pageID: UUID
+            var description = "the board page from before"
+            if let board, PalAppTools.showNotebookPage(notebook: board.notebook, page: board.page) {
+                pageID = board.page
+            } else if let made = PalAppTools.newBoardPage(title: Self.text(input["title"])) {
+                board = (made.notebook, made.page)
+                pageID = made.page
+                description = made.description
+            } else {
+                results[number] = "Didn't work: there was no page to turn to."
+                return
+            }
+            guard let page = await Self.opened(pageID) else {
+                results[number] = "Didn't work: the board page didn't open, so the steps after it went where they were."
+                return
+            }
+            turnedTo = page
+            let key = Self.key(page, pdfPage: nil)
+            if lastBlock?.page != key {
+                let visible = page.palSnapshot().area
+                let inset = min(max(visible.width * 0.06, 24), 60)
+                boardTop = (CGRect(x: visible.minX + inset, y: visible.minY + inset - 18,
+                                   width: max(visible.width - inset * 2, 1), height: 0), key)
+            }
+            results[number] = "turn_to: On the board: \(description), \(workspace.shortID(of: page))."
+        } else {
+            guard let book else {
+                results[number] = "turn_to: Still on the book (the lesson hadn't left it)."
+                return
+            }
+            if book.kind == .notebook {
+                PalAppTools.showNotebookPage(notebook: book.itemID, page: book.stableID)
+            } else {
+                PalAppTools.showPDF(book.itemID, pageIndex: book.circle?.pageIndex ?? book.pageInView)
+            }
+            guard let page = await Self.opened(book.stableID) else {
+                results[number] = "Didn't work: the book didn't open again, so the steps after it went where they were."
+                return
+            }
+            turnedTo = page
+            if let circle = book.circle {
+                // What they circled, on the page as it's open now.
+                context.circle = PalCircle(pageID: page.palPageID, pageIndex: circle.pageIndex, rect: circle.rect, image: circle.image)
+            }
+            // Back where they were: what they circled, or what she last
+            // put there.
+            let key = Self.key(page, pdfPage: nil)
+            if let area = book.circle?.rect ?? (lastBlock?.page == key ? lastBlock?.frame : nil) {
+                page.palFollow(area, pageIndex: book.circle?.pageIndex ?? book.pageInView)
+            }
+            results[number] = "turn_to: Back on the book: “\(page.palItemTitle)”, \(page.palWhere), \(workspace.shortID(of: page))."
+        }
+    }
+
+    /// After a turn, a step that doesn't say which page goes on the page
+    /// the lesson turned to (not whichever window they happen to be in);
+    /// and a clip from the book's PDF comes from it, open or not.
+    private func pinPage(_ tool: String, _ input: inout [String: Any]) {
+        if tool == "clip_from_pdf", let book, book.kind == .pdf, (Self.text(input["pdf"]) ?? "").isEmpty {
+            input["pdf"] = book.itemID.uuidString
+        }
+        guard let turnedTo, (Self.text(input["page"]) ?? "").isEmpty else { return }
+        // A clip goes on a notebook page.
+        if tool == "clip_from_pdf", turnedTo.palKind != .notebook { return }
+        let name = PalWorkspace.shared.shortID(of: turnedTo)
+        if name != "?" { input["page"] = name }
+    }
+
+    /// Waits a few seconds at most for the page `stableID` to be on their
+    /// screen, and a moment more for it to settle (its scroll and zoom).
+    private static func opened(_ stableID: UUID) async -> PalPage? {
+        let workspace = PalWorkspace.shared
+        let deadline = ContinuousClock.now + .seconds(4)
+        var found: PalPage?
+        while found == nil, ContinuousClock.now < deadline {
+            if let page = workspace.focusedPage, page.palStableID == stableID {
+                found = page
+            } else {
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+        }
+        found = found ?? workspace.openPages.first { $0.palStableID == stableID }
+        if found != nil { try? await Task.sleep(for: .milliseconds(250)) }
+        return found
+    }
+
+    /// Which page something went on, the same when the page is opened
+    /// again: what's placed next goes under what's there, not over it.
+    private static func key(_ page: PalPage, pdfPage: Any?) -> String {
+        "\(page.palStableID.uuidString) \(number(pdfPage).map { String(Int($0)) } ?? "")"
+    }
+
     // MARK: Reading what tools said
 
     /// The page a step works on, the way the tool finds it.
@@ -367,6 +512,7 @@ final class PalLesson {
             - Leave x and y null: the first thing goes in free space beside what they circled (or in view), and each next thing on the next line under the one before (under the whole of a diagram), like notes down a board. beside: true puts it to the right of the step before instead (a picture beside the notes). Give x and y to put it somewhere else.
             - A diagram or graph grows over several steps. Its first draw step sets the box; each next draw step with same_drawing: true carries on in the same box and coordinates, drawing the part you're talking about together with its labels (draw's labels, at the drawing's own points). A graph, say: the axes with their names and the numbers along them; then the curve; then each line, level or phase that matters, with its value or name, as you explain it; then an arrow or a circle (drawn) on the key part.
             - mark with no area, text or line marks what the step before put on the page (underline the heading you just wrote, box a result).
+            - turn_to moves the lesson the way a tutor turns from the book to the board and back. Input: to ("board" or "book") and title (the board page's title, or null). "board" opens a fresh page in your Board notebook on their screen, room to explain on, starting at its top (the same page if the lesson's been there already). "book" goes back to the page the lesson started on, by what they circled. The steps after it go on that page. Say where you're going in its line ("Let me show you on the board."; "Now look at what the book says.").
             - tool null: just say it.\(pictures)
             Returns what each step did and where.
             """
@@ -375,7 +521,7 @@ final class PalLesson {
             "properties": [
                 "say": ["type": "string", "description": "What you say during this step: one or two short, natural sentences, as you'd say them beside them, in the language you're talking in."],
                 "tool": ["type": ["string", "null"], "enum": (tools as [Any]) + [NSNull()], "description": "The tool for what you do on the page while you say it, or null to only say it."] as [String: Any],
-                "input": ["type": ["object", "null"], "description": "That tool's input, as you'd give it to the tool, with the lesson extras (beside, same_drawing). Null with no tool."] as [String: Any],
+                "input": ["type": ["object", "null"], "description": "That tool's input, as you'd give it to the tool, with the lesson extras (beside, same_drawing); for turn_to, its to and title. Null with no tool."] as [String: Any],
             ] as [String: Any],
             "required": ["say", "tool", "input"],
         ]

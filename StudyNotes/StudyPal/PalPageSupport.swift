@@ -308,19 +308,22 @@ enum PalInkReading {
         )
     }
 
-    /// How thick her pen is for writing `letterHeight` tall: as thick as
-    /// theirs, for its size, but never so thin it's hard to read (a fine
-    /// pen makes hers spidery and faint, like pencil next to the book's
-    /// print), and never under about a point, however small the writing
-    /// (small writing tucked between a book's lines is where it fades most).
-    /// Bold is about half as thick again. Neither gets so thick for its
-    /// size that the letters clog up.
+    /// How thick her pen is for writing `letterHeight` tall: a good fine
+    /// pen, the same weight every time (about a ninth of the letters'
+    /// height), leaning a little toward theirs. Never so thin it's faint,
+    /// never under about a point however small the writing (small writing
+    /// tucked between a book's lines is where it fades most), and never so
+    /// heavy it looks like marker. Bold is a third thicker: a heading, or
+    /// the one word that matters.
     static func penWidth(_ style: Style, letterHeight: CGFloat, bold: Bool) -> CGFloat {
-        // Never thinner than a sixth of the letters' height: a thin pen
-        // came out faint, hard to see at some sizes and zooms.
-        let matched = max(style.penWidth * letterHeight / max(style.letterHeight, 1), letterHeight * 0.16, 1.1)
-        guard bold else { return min(matched, max(letterHeight * 0.21, 1.1)) }
-        return min(max(matched * 1.55, letterHeight * 0.18, 1.35), max(letterHeight * 0.27, 1.35))
+        // Theirs, for writing this size, pulled most of the way to her own
+        // weight, so a thick or fine pen of theirs doesn't make hers
+        // heavy one day and faint the next.
+        let theirs = style.penWidth * letterHeight / max(style.letterHeight, 1)
+        let usual = letterHeight * 0.11
+        let pen = min(max(usual + (theirs - usual) * 0.25, letterHeight * 0.095), letterHeight * 0.13)
+        guard bold else { return max(pen, 1) }
+        return max(min(pen * 1.35, letterHeight * 0.165), 1.25)
     }
 
     /// The lightest her ink may be (see `lightness`): about as light as a

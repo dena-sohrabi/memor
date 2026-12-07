@@ -104,10 +104,18 @@ final class Pal {
     @ObservationIgnored private var speaksReply = false
     /// The reply being written is said in the call.
     @ObservationIgnored private var callReply: CallReply?
-    /// In a call, how much of the reply (as read out) came before a lesson
-    /// whose lines the call said as it played: only what comes after is
-    /// said at the end.
-    @ObservationIgnored private var callLessonMark: Int?
+    /// In a call, how much of the reply (as read out, in characters) the
+    /// call has been given to say: it says her reply a sentence or so at a
+    /// time as she writes it, not all at once at the end.
+    @ObservationIgnored private var callSaid = 0
+    /// In a call, something of this answer was said (her words or a
+    /// lesson's lines), so a hand-off isn't left waiting in silence.
+    @ObservationIgnored private var callSpoke = false
+    /// What the call says, one piece after another: the last piece given
+    /// to it, which the next waits for.
+    @ObservationIgnored private var callVoice: Task<Void, Never>?
+    /// Goes up when she's stopped, so pieces still waiting aren't said.
+    @ObservationIgnored private var callVoiceGeneration = 0
     /// Sent while she was still answering: it goes once she's stopped.
     @ObservationIgnored private var queued: Outgoing?
     /// The message she's answering now.
@@ -126,17 +134,14 @@ final class Pal {
             }
             if isComplete { self.inFlight = nil }
             if let reply = self.callReply {
-                // In a call, the whole answer goes at once, to be said
-                // (after a lesson, only what she wrote after it).
+                // In a call, her answer is said as she writes it, a
+                // sentence or so at a time, so the call never sits in
+                // silence until she's done.
                 if isComplete {
                     self.callReply = nil
-                    let mark = self.callLessonMark
-                    self.callLessonMark = nil
-                    if let mark {
-                        self.finishInCall(String(text.dropFirst(mark)), reply, afterLesson: true)
-                    } else {
-                        self.finishInCall(text, reply)
-                    }
+                    self.finishInCall(text, reply)
+                } else {
+                    self.sayInCall(text, reply, all: false)
                 }
             } else if self.speaksReply {
                 self.speaker.feed(text, isComplete: isComplete)
@@ -148,14 +153,13 @@ final class Pal {
                 Task { self.deliver(next) }
             }
         }
-        // What she wrote before using a tool ("Drawing it now.") is said
-        // right away, not after the tool, which can take a minute. In a
-        // call, the call is told quietly instead: it has already said
-        // something while her mind works.
+        // What she wrote before using a tool ("Let me show you on the
+        // board.") is said right away, in the call too, not after the
+        // tool, which can take a while.
         brain.onPause = { [weak self] text in
             guard let self, !PalBrain.isQuiet(text) || self.inFlight?.checkIn != true else { return }
-            if case .delegation(let id) = self.callReply {
-                self.call.note("Your mind is working on it, and said so far: " + text, for: id)
+            if let reply = self.callReply {
+                self.sayInCall(text, reply, all: true)
                 return
             }
             guard self.speaksReply else { return }
@@ -166,12 +170,9 @@ final class Pal {
         brain.onLessonLine = { [weak self] line, voicedSoFar in
             guard let self else { return false }
             if let reply = self.callReply, self.call.isOn {
-                if self.callLessonMark == nil { self.callLessonMark = voicedSoFar.count }
-                switch reply {
-                case .delegation(let id): self.call.answer(line, for: id)
-                case .say: self.call.say(line)
-                }
-                await self.call.finishedSaying()
+                // After anything she said before it, in order.
+                self.sayInCall(voicedSoFar, reply, all: true)
+                await self.queueInCall(line, reply).value
                 return true
             }
             // A check-in is said out loud once she decides to say something.
@@ -268,7 +269,7 @@ final class Pal {
             speaksReply = isVoiceMode && speaker.isAvailable
             if speaksReply { speaker.begin(answering: "") }
         }
-        callLessonMark = nil
+        startCallReply()
         brain.retry()
     }
 
@@ -303,7 +304,7 @@ final class Pal {
             }
         }
         inFlight = message
-        callLessonMark = nil
+        startCallReply()
         brain.send(message.text, circle: message.circle, spoken: message.spoken, note: message.note)
         // It didn't start (no key for her mind): the call hears why, now,
         // since no answer is coming.
@@ -319,7 +320,9 @@ final class Pal {
     func interrupt() {
         speaksReply = false
         callReply = nil
-        callLessonMark = nil
+        // What the call hadn't said yet of the stopped answer isn't said.
+        callVoiceGeneration += 1
+        callVoice = nil
         speaker.stop()
         brain.cancel()
     }
@@ -363,7 +366,10 @@ final class Pal {
         lastTalkedAt = .now
         if brain.isCheckingIn { interrupt() }
         // An answer to a voice message still on its way: the call says it.
-        if brain.isWorking, speaksReply { callReply = .say }
+        if brain.isWorking, speaksReply {
+            callReply = .say
+            startCallReply()
+        }
         hush()
         listener.cancel()
         call.start()
@@ -394,31 +400,85 @@ final class Pal {
         send(request, spoken: true, delegation: id)
     }
 
-    /// Her mind's answer, finished: the call says it. If the call ended
-    /// while her mind worked, it's read out loud instead (Voice mode shows
-    /// no words, so it would be lost). `afterLesson`: the call already said
-    /// a lesson's lines as it played, so with nothing more, it says nothing.
-    private func finishInCall(_ text: String, _ reply: CallReply, afterLesson: Bool = false) {
+    /// A new answer for the call: nothing of it said yet.
+    private func startCallReply() {
+        callSaid = 0
+        callSpoke = false
+    }
+
+    /// Gives the call what it hasn't said yet of her reply (`text`, as read
+    /// out so far): its whole sentences, or with `all`, all of it (she
+    /// stopped writing to use a tool, or she's done).
+    private func sayInCall(_ text: String, _ reply: CallReply, all: Bool) {
+        guard call.isOn, text.count > callSaid else { return }
+        let rest = String(text.dropFirst(callSaid))
+        let piece = all ? rest : Self.wholeSentences(of: rest)
+        guard !piece.isEmpty else { return }
+        callSaid += piece.count
+        guard !piece.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        queueInCall(piece, reply)
+    }
+
+    /// Has the call say `text` once it's said what came before, and
+    /// returns once it has. Stopping her drops what's still waiting.
+    @discardableResult
+    private func queueInCall(_ text: String, _ reply: CallReply) -> Task<Void, Never> {
+        callSpoke = true
+        let previous = callVoice
+        let generation = callVoiceGeneration
+        let piece = Task { [weak self] in
+            await previous?.value
+            guard let self, self.callVoiceGeneration == generation, self.call.isOn else { return }
+            switch reply {
+            case .delegation(let id): self.call.answer(text, for: id)
+            case .say: self.call.say(text)
+            }
+            await self.call.finishedSaying()
+        }
+        callVoice = piece
+        return piece
+    }
+
+    /// The start of `text` up to the end of its last whole sentence
+    /// (with the space after it), or nothing if no sentence has ended yet.
+    private static func wholeSentences(of text: String) -> String {
+        var end: String.Index?
+        var index = text.startIndex
+        while index < text.endIndex {
+            let character = text[index]
+            let next = text.index(after: index)
+            if character == "\n" {
+                end = next
+            } else if ".!?…؟".contains(character), next < text.endIndex, text[next].isWhitespace {
+                end = text.index(after: next)
+            }
+            index = next
+        }
+        return end.map { String(text[..<$0]) } ?? ""
+    }
+
+    /// Her mind's answer, finished: the call says what it hasn't yet. If
+    /// the call ended while her mind worked, that's read out loud instead
+    /// (Voice mode shows no words, so it would be lost).
+    private func finishInCall(_ text: String, _ reply: CallReply) {
         // Stopped for something newer: that one gets the answer.
         if text.hasSuffix(" …") { return }
-        if afterLesson, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
         guard call.isOn else {
-            if !text.isEmpty, isVoiceMode, speaker.isAvailable {
+            let rest = text.count > callSaid ? String(text.dropFirst(callSaid)) : ""
+            if !rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, isVoiceMode, speaker.isAvailable {
                 speaker.begin(answering: "")
-                speaker.feed(text, isComplete: true)
+                speaker.feed(rest, isComplete: true)
             }
             return
         }
-        var said = text
-        if said.isEmpty {
-            // A hand-off always gets an answer, or the call waits in silence.
-            guard case .delegation = reply else { return }
-            said = brain.errorText.map { "That didn't work. " + $0 } ?? "Done, it's on your page."
+        sayInCall(text, reply, all: true)
+        if text.isEmpty, let error = brain.errorText {
+            queueInCall("That didn't work. " + error, reply)
+            return
         }
-        switch reply {
-        case .delegation(let id): call.answer(said, for: id)
-        case .say: call.say(said)
-        }
+        // A hand-off always gets an answer, or the call waits in silence.
+        guard !callSpoke, case .delegation = reply else { return }
+        queueInCall("There you go.", reply)
     }
 
     /// Stops her voice, and lets her finish writing.

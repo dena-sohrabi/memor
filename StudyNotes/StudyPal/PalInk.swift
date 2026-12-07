@@ -59,7 +59,7 @@ nonisolated enum PalInk {
             let drift = Wave(&random, amplitude: 0.02 * letterHeight, wavelength: 7 * letterHeight)
             for letter in line.letters {
                 guard !letter.glyph.strokes.isEmpty else {
-                    pen.pause(0.15)
+                    pen.pause(0.13 + 0.08 * Double(random.unit()))
                     continue
                 }
                 // Each letter comes out a little different (size, lean and
@@ -83,11 +83,11 @@ nonisolated enum PalInk {
                         points.append(CGPoint(x: pageX, y: baseline - y * letterHeight + drift.offset(at: pageX - origin.x)))
                     }
                     pen.draw(points)
-                    pen.pause(0.05)
+                    pen.pause(0.035 + 0.035 * Double(random.unit()))
                 }
-                pen.pause(0.08)
+                pen.pause(0.05 + 0.06 * Double(random.unit()))
             }
-            pen.pause(0.35)
+            pen.pause(0.3 + 0.12 * Double(random.unit()))
         }
         return Writing(strokes: pen.strokes, bounds: pen.bounds ?? empty.bounds)
     }
@@ -110,15 +110,16 @@ nonisolated enum PalInk {
     }
 
     /// The pen for writing `letterHeight` tall: as thick as asked, but kept
-    /// near the font's own line (from 80% of it to three times it, or a
+    /// near the font's own line (from 65% of it to three times it, or a
     /// bold pen's thickness for the size when the font's line is very
-    /// fine), so the traced letters look the way the font draws them and
-    /// bold still comes out bold.
+    /// fine), so the traced letters keep their shape. (The font is a bold
+    /// one; a finer pen than its line reads as neat handwriting, not as
+    /// marker.)
     private static func fontPen(_ asked: CGFloat, letterHeight: CGFloat) -> CGFloat {
         let asked = max(asked, 0.1)
         guard let handFont else { return asked }
         let line = handFont.thickness * letterHeight
-        return min(max(asked, line * 0.8), max(line * 3, letterHeight * 0.27, 1.35))
+        return min(max(asked, line * 0.65), max(line * 3, letterHeight * 0.27, 1.35))
     }
 
     // MARK: Layout
@@ -397,8 +398,9 @@ nonisolated enum PalInk {
     // MARK: The pen
 
     /// Turns lists of page points into PencilKit strokes, moving at a natural
-    /// speed (slower at the ends, a touch lighter too) and keeping track of
-    /// the area the ink covers.
+    /// speed (slower at the ends and round the bends, a touch lighter at the
+    /// ends, a touch heavier going down than up, like a real pen) and keeping
+    /// track of the area the ink covers.
     private struct Pen {
         let ink: PKInk
         let width: CGFloat
@@ -431,6 +433,7 @@ nonisolated enum PalInk {
             // Dots (on i, j, !, :) stay round and full.
             let isDot = total < width * 1.5
             let ramp = min(total * 0.35, max(width * 2.5, 5))
+            let (slowing, weight) = Self.feel(of: points, lengths: lengths, reach: speed / 25)
 
             var controlPoints: [PKStrokePoint] = []
             controlPoints.reserveCapacity(points.count + 1)
@@ -441,10 +444,11 @@ nonisolated enum PalInk {
                 let s = lengths[index]
                 let pressure = isDot ? 1 : PalInk.smoothstep(min(s, total - s) / ramp)
                 if index > 0 {
-                    let moved = TimeInterval((s - lengths[index - 1]) / (speed * (0.45 + 0.55 * pressure)))
+                    let bend = (slowing[index - 1] + slowing[index]) / 2
+                    let moved = TimeInterval((s - lengths[index - 1]) / (speed * (0.45 + 0.55 * pressure) * bend))
                     time += max(moved, 0.001)
                 }
-                let size = width * (isDot ? 1.1 : 0.78 + 0.22 * pressure)
+                let size = width * (isDot ? 1.1 : (0.78 + 0.22 * pressure) * weight[index])
                 let location = points[index]
                 controlPoints.append(PKStrokePoint(
                     location: location,
@@ -478,6 +482,42 @@ nonisolated enum PalInk {
             clock += time
             let box = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
             bounds = bounds?.union(box) ?? box
+        }
+
+        /// How a hand moves along a line, point by point: how much it slows
+        /// for the bends (1 on a straight, down to about a third at a sharp
+        /// corner), and how much ink it lays (1 going down, a little less
+        /// going up or across). `reach`: how big a bend has to be to slow it
+        /// down, in page points (about a letter's bowl for writing).
+        static func feel(of points: [CGPoint], lengths: [CGFloat], reach: CGFloat) -> (slowing: [CGFloat], weight: [CGFloat]) {
+            let count = points.count
+            var slowing = [CGFloat](repeating: 1, count: count)
+            var weight = [CGFloat](repeating: 1, count: count)
+            guard count > 2 else { return (slowing, weight) }
+            var turn = [CGFloat](repeating: 0, count: count)
+            for index in 1..<(count - 1) {
+                let before = CGPoint(x: points[index].x - points[index - 1].x, y: points[index].y - points[index - 1].y)
+                let after = CGPoint(x: points[index + 1].x - points[index].x, y: points[index + 1].y - points[index].y)
+                let a = hypot(before.x, before.y), b = hypot(after.x, after.y)
+                guard a > 0.0001, b > 0.0001 else { continue }
+                let cosine = min(max((before.x * after.x + before.y * after.y) / (a * b), -1), 1)
+                // How sharply it turns here, for its size.
+                turn[index] = min(acos(cosine) / max((a + b) / 2, 0.0001) * max(reach, 1), 3)
+                // Going down (y grows down) lays a little more ink.
+                let dy = points[index + 1].y - points[index - 1].y
+                let span = hypot(points[index + 1].x - points[index - 1].x, dy)
+                weight[index] = span > 0.0001 ? 0.9 + 0.1 * max(dy / span, 0) : 1
+            }
+            weight[0] = weight[1]
+            weight[count - 1] = weight[count - 2]
+            // Eased over a few points either side, so the pen eases into a
+            // bend and out of it.
+            for index in 0..<count {
+                let low = max(index - 2, 0), high = min(index + 2, count - 1)
+                let near = turn[low...high].reduce(0, +) / CGFloat(high - low + 1)
+                slowing[index] = 1 / (1 + 0.6 * near)
+            }
+            return (slowing, weight)
         }
     }
 

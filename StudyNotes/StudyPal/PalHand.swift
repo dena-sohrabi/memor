@@ -11,7 +11,8 @@ import UIKit
 /// faster than a real hand: in a lesson, about as long as the line she
 /// says with it (`paceTarget`); otherwise quickly. Until the ink joins the
 /// page, it's a picture of it over the canvas, uncovered along each stroke
-/// as the pen goes.
+/// as the pen goes, with the tip of her pen moving along it, so you see
+/// where she's writing.
 ///
 /// She has one hand: writing on any page waits for what she's writing
 /// now. A page that closes, or a stopped answer, gets its ink at once
@@ -37,6 +38,8 @@ final class PalHand {
         var view: UIView?
         var timer: Task<Void, Never>?
         var isDone = false
+        /// What to do when her pen starts on it (show it to them).
+        var onStart: [@MainActor () -> Void] = []
 
         init(strokes: [PKStroke], canvas: PKCanvasView, pace: TimeInterval?, commit: @escaping @MainActor () -> Void) {
             self.strokes = strokes
@@ -56,6 +59,12 @@ final class PalHand {
     /// She's writing, or has more to write.
     var isWriting: Bool { !jobs.isEmpty }
 
+    /// Ink she's writing on `canvas`, or about to, that isn't on its page
+    /// yet: what she puts next keeps clear of it too.
+    func pendingStrokes(on canvas: PKCanvasView) -> [PKStroke] {
+        jobs.filter { !$0.isDone && $0.canvas === canvas }.flatMap(\.strokes)
+    }
+
     /// Writes `strokes` on `canvas` (in its drawing's coordinates), and
     /// then `commit` puts them on the page for good.
     func write(_ strokes: [PKStroke], on canvas: PKCanvasView, commit: @escaping @MainActor () -> Void) {
@@ -64,6 +73,17 @@ final class PalHand {
         let job = Job(strokes: strokes, canvas: canvas, pace: paceTarget, commit: commit)
         jobs.append(job)
         startNext()
+    }
+
+    /// Does `action` when her pen starts on the last writing she was given
+    /// (to show it to them then, not while she's still writing something
+    /// before it), or now if she's already on it, or done.
+    func whenLastStarts(_ action: @escaping @MainActor () -> Void) {
+        if let last = jobs.last, last !== current, !last.isDone {
+            last.onStart.append(action)
+        } else {
+            action()
+        }
     }
 
     /// Returns once everything she was given has been written.
@@ -86,6 +106,9 @@ final class PalHand {
     // MARK: Writing
 
     private func start(_ job: Job) {
+        let starting = job.onStart
+        job.onStart = []
+        for action in starting { action() }
         let canvas = job.canvas
         guard canvas.window != nil, let timeline = Timeline(job.strokes) else {
             done(job)
@@ -243,7 +266,74 @@ final class PalHand {
         }
         ink.mask = mask
         container.layer.addSublayer(ink)
+        if let tip = penTip(for: strokes, timeline: timeline, speed: speed, on: canvas, now: now) {
+            container.layer.addSublayer(tip)
+        }
         return container
+    }
+
+    /// The tip of her pen: a small dot of her ink that goes along each
+    /// stroke as it's written, and through the air to the next, fading in
+    /// as she starts and out as she lifts the pen at the end. In the
+    /// drawing's coordinates. Nil for writing too quick to see it.
+    private static func penTip(for strokes: [PKStroke], timeline: Timeline, speed: Double, on canvas: PKCanvasView, now: CFTimeInterval) -> CALayer? {
+        let total = timeline.total * speed
+        guard total > 0.25, let first = strokes.first else { return nil }
+        // Enough points to move smoothly, not one per point of ink.
+        let count = strokes.reduce(0) { $0 + $1.path.count }
+        let every = max(count / 900, 1)
+        var values: [NSValue] = []
+        var times: [NSNumber] = []
+        var widest: CGFloat = 1
+        var last = 0.0
+        for (index, stroke) in strokes.enumerated() {
+            let points = Array(stroke.path)
+            for (number, point) in points.enumerated() where number % every == 0 || number == points.count - 1 {
+                widest = max(widest, point.size.width)
+                let time = min(max((timeline.starts[index] + point.timeOffset) * speed / total, last), 1)
+                values.append(NSValue(cgPoint: point.location.applying(stroke.transform)))
+                times.append(NSNumber(value: time))
+                last = time
+            }
+        }
+        guard values.count > 1, let end = values.last?.cgPointValue else { return nil }
+        times[0] = 0
+        times[times.count - 1] = 1
+
+        // A little wider than her line, and never too small to see.
+        let size = max(widest * 1.7, 5 / max(canvas.zoomScale, 0.05))
+        let style = canvas.traitCollection.userInterfaceStyle
+        let color = style == .dark ? PKInkingTool.convertColor(first.ink.color, from: .light, to: .dark) : first.ink.color
+        let tip = CALayer()
+        tip.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        tip.cornerRadius = size / 2
+        tip.backgroundColor = color.cgColor
+        tip.shadowColor = color.cgColor
+        tip.shadowOpacity = 0.45
+        tip.shadowRadius = size * 0.6
+        tip.shadowOffset = .zero
+        tip.position = end
+        tip.opacity = 0
+
+        let moving = CAKeyframeAnimation(keyPath: "position")
+        moving.values = values
+        moving.keyTimes = times
+        moving.calculationMode = .linear
+        moving.beginTime = now
+        moving.duration = total
+        moving.fillMode = .both
+        moving.isRemovedOnCompletion = false
+        tip.add(moving, forKey: "moving")
+
+        let showing = CAKeyframeAnimation(keyPath: "opacity")
+        showing.values = [0, 0.9, 0.9, 0]
+        showing.keyTimes = [0, NSNumber(value: min(0.12 / total, 0.25)), NSNumber(value: max(1 - 0.2 / total, 0.75)), 1]
+        showing.beginTime = now
+        showing.duration = total
+        showing.fillMode = .both
+        showing.isRemovedOnCompletion = false
+        tip.add(showing, forKey: "showing")
+        return tip
     }
 
     /// A line along a stroke, a little wider than its ink, for uncovering

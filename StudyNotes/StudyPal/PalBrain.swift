@@ -341,6 +341,21 @@ final class PalBrain {
         let parts = content(for: text, circle: circle, spoken: spoken, checkIn: checkIn, note: note)
         let historyCount = history.count
         history.append(Self.userMessage(parts, for: mind))
+        // Out loud (and at a check-in), she answers sooner and thinks a
+        // little less; typed, she takes the time to think it through.
+        let wanted = spoken || checkIn ? "medium" : "high"
+        let effort: String
+        if mind == .claude {
+            // Claude's request keeps one effort for the whole talk, so its
+            // cache stays warm; a turn's own level goes in the talk as a
+            // note right after the message, which keeps the cache too.
+            effort = Self.talkEffort
+            if !Self.perTurnEffortRefused, claudeEffort != wanted {
+                history.append(Self.effortNote(wanted))
+            }
+        } else {
+            effort = wanted
+        }
         messages.append(Message(role: .pal, text: "", wasSpoken: spoken, isCheckIn: checkIn))
         let replyID = messages[messages.count - 1].id
         isWorking = true
@@ -348,8 +363,6 @@ final class PalBrain {
         checkInStart = checkIn ? (pageChanges: pageChanges, lastMessageAt: lastMessageBefore) : nil
         let token = UUID()
         turnID = token
-        // Claude keeps one effort for the whole talk, so its cache stays warm.
-        let effort = mind == .claude ? "high" : (spoken ? "medium" : "high")
         let retry = Retry(text: text, circle: circle, spoken: spoken, checkIn: checkIn, note: note)
         task = Task { [weak self] in
             await self?.runTurn(token: token, replyID: replyID, historyCount: historyCount, before: before, retry: retry, effort: effort, circle: circle)
@@ -659,7 +672,8 @@ final class PalBrain {
                 } else if let invalid = call.invalid {
                     outcome = .text("INVALID_JSON: \(invalid.prefix(500)). Send the call again with valid JSON.", isError: true)
                 } else {
-                    outcome = await PalTools.run(name: call.name, arguments: call.arguments, context: context)
+                    // Her mind goes on while her hand writes it out.
+                    outcome = await PalTools.run(name: call.name, arguments: call.arguments, context: context, waitsForWriting: false)
                 }
                 guard turnID == token else { return }
                 if outcome.changedPage { pageChanges += 1 }
@@ -900,7 +914,48 @@ final class PalBrain {
 
     // MARK: Claude
 
+    /// The effort Claude's requests carry for a whole talk. A turn that
+    /// needs another level gets an effort note (`effortNote`) instead.
+    private static let talkEffort = "high"
+
+    /// Anthropic turned down effort notes, so talks leave them out.
+    private static var perTurnEffortRefused = false
+
+    /// A note in the talk that sets how hard Claude thinks from the turn
+    /// before it on, without the cache starting over the way a new
+    /// top-level effort would.
+    private static func effortNote(_ effort: String) -> [String: Any] {
+        ["role": "system", "content": [Any](), "output_config": ["effort": effort]]
+    }
+
+    /// The effort Claude answers the talk with now: the last effort note's,
+    /// or the talk's own.
+    private var claudeEffort: String {
+        for item in history.reversed() where item["role"] as? String == "system" {
+            if let effort = (item["output_config"] as? [String: Any])?["effort"] as? String { return effort }
+        }
+        return Self.talkEffort
+    }
+
+    /// Sends to Claude. If Anthropic turns down effort notes, they come out
+    /// of the talk (none was ever taken, so nothing else changes) and she
+    /// carries on without them.
     private func respondWithClaude(effort: String, turn: UUID, onText: (String) -> Void) async throws -> Round {
+        while true {
+            do {
+                return try await streamClaude(effort: effort, turn: turn, onText: onText)
+            } catch let error as ClaudeError {
+                guard case .other(let message) = error, message.contains("output_config"), !Self.perTurnEffortRefused,
+                      history.contains(where: { $0["role"] as? String == "system" && $0["output_config"] != nil }) else {
+                    throw error
+                }
+                Self.perTurnEffortRefused = true
+                history.removeAll { $0["role"] as? String == "system" && $0["output_config"] != nil }
+            }
+        }
+    }
+
+    private func streamClaude(effort: String, turn: UUID, onText: (String) -> Void) async throws -> Round {
         var body: [String: Any] = [
             "model": talk.model?.id ?? ClaudeClient.model,
             "max_tokens": 128_000,

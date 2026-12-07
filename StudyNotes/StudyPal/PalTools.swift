@@ -41,7 +41,9 @@ enum PalTools {
     /// What a tool needs from the talk it's in.
     struct Context {
         /// What was circled with the message she's answering, if anything.
-        let circle: PalCircle?
+        /// (A lesson that turns to the board and back points it at the page
+        /// again, opened anew.)
+        var circle: PalCircle?
         /// Shows options and waits for the pick.
         let offerChoices: (_ question: String, _ options: [PalChoice.Option]) async -> String
         /// In a lesson (`PalLesson`): what it put on the page just before,
@@ -126,7 +128,7 @@ enum PalTools {
                       "above_text": ["type": ["string", "null"], "description": "PDF only: a word or two of the PDF's text, exactly as on the page, to write just above, centered over them. Null otherwise."],
                       "below_text": ["type": ["string", "null"], "description": "PDF only: a word or two of the PDF's text, exactly as on the page, to write just below, centered under them. Null otherwise."],
                       "letter_height": ["type": ["number", "null"], "description": "Height of a capital letter, in page points. Null to match their handwriting."],
-                      "bold": ["type": "boolean", "description": "Thicker, bolder ink that's easier to read. Use it when they find your writing thin or hard to read (and remember that they like it bold), or for a heading."],
+                      "bold": ["type": "boolean", "description": "A slightly thicker pen, for a heading or the one key word. Everything else in your usual pen: it's already clear, and too much bold looks heavy. If they find your writing hard to read, write it bigger (letter_height) rather than bold."],
                       "color": color]),
             function("add_note",
                      "Add a typed note to the page, in the page's own text style. For longer text, or where their notes are typed. Plain text with simple line breaks.",
@@ -327,9 +329,28 @@ enum PalTools {
 
     // MARK: Running
 
-    static func run(name: String, arguments: String, context: Context) async -> Outcome {
+    /// Tools that can go ahead while her hand is still writing: they add
+    /// something new (it waits its turn for her hand, and keeps clear of
+    /// what she's writing), or don't touch the page at all. Every other
+    /// tool waits until what she's writing is down, so it sees it, and so
+    /// the page doesn't change under her pen.
+    private static let runsWhileWriting: Set<String> = [
+        "write_by_hand", "mark", "draw", "add_note", "highlight_text", "add_image_from_web", "draw_picture",
+        "search_notes", "remember", "recall", "set_reminder", "list_reminders", "cancel_reminder",
+        "list_library", "list_pages", "read_pages", "study_history", "get_topics", "update_topics",
+        "add_to_calendar", "copy_to_clipboard",
+    ]
+
+    /// Runs one of her tools. `waitsForWriting`: returns only once her hand
+    /// has written out what the tool put on the page (a lesson, whose steps
+    /// keep pace with her voice). Without it, her mind goes on while her
+    /// hand writes, and only tools that need the page as it will be wait.
+    static func run(name: String, arguments: String, context: Context, waitsForWriting: Bool = true) async -> Outcome {
         guard let input = (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) as? [String: Any] else {
             return .text("The arguments weren't valid JSON.", isError: true)
+        }
+        if !waitsForWriting, PalHand.shared.isWriting, !runsWhileWriting.contains(name) {
+            await PalHand.shared.finished()
         }
         if let outcome = await PalAppTools.run(name: name, input: input, context: context) {
             // What she did in the library, like opening a notebook.
@@ -374,13 +395,15 @@ enum PalTools {
         }
         let place = placement(for: input, on: page, context: context)
         let outcome = runOnPage(name, input, page: page, place: place)
-        // The view follows what she's writing, so they can watch it.
+        // The view follows what she's writing, so they can watch it: when
+        // her pen gets to it.
         if !outcome.isError, let shown = shownFrame(name, input, outcome, on: page, pageIndex: place.pageIndex) {
-            page.palFollow(shown, pageIndex: place.pageIndex)
+            let pageIndex = place.pageIndex
+            PalHand.shared.whenLastStarts { [weak page] in page?.palFollow(shown, pageIndex: pageIndex) }
         }
-        // Her hand writes it out on the page before she goes on, so what
-        // she does next (a look to check it) sees it there.
-        if PalHand.shared.isWriting { await PalHand.shared.finished() }
+        // In a lesson, her hand writes it out before the step is over, in
+        // time with her voice.
+        if waitsForWriting, PalHand.shared.isWriting { await PalHand.shared.finished() }
         record(name, input, outcome, on: page, pageIndex: place.pageIndex)
         return outcome
     }
