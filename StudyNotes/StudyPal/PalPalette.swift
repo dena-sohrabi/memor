@@ -451,7 +451,9 @@ struct PalMicButton: View {
                                 .fill(Color.green.opacity(0.3))
                                 .frame(width: circle, height: circle)
                                 .scaleEffect(1 + level * 0.45)
-                                .animation(.easeOut(duration: 0.12), value: level)
+                                // A spring, so the many level changes a second
+                                // take over from each other instead of piling up.
+                                .animation(.smooth(duration: 0.12), value: level)
                             Circle()
                                 .fill(Color.green)
                                 .frame(width: circle, height: circle)

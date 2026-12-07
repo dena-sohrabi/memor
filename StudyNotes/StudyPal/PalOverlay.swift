@@ -99,8 +99,12 @@ struct PalOverlay: View {
             .animation(.spring(duration: 0.35, bounce: 0.2), value: brain.pendingChoice?.id)
             .animation(.spring(duration: 0.35, bounce: 0.2), value: showsCard)
             .animation(.spring(duration: 0.35, bounce: 0.2), value: isNaming)
-            .animation(.easeInOut(duration: 0.25), value: bubbleText)
-            .animation(.easeInOut(duration: 0.25), value: brain.status)
+            // Springs, not eases, for what changes many times a second (her
+            // words stream in a few at a time): a new spring takes over the
+            // one running, while eases pile up, one more per change, and
+            // each frame gets slower (Memor was stopped by the system that way).
+            .animation(.smooth(duration: 0.25), value: bubbleText)
+            .animation(.smooth(duration: 0.25), value: brain.status)
             .animation(.spring(duration: 0.35, bounce: 0.2), value: voiceProblem?.text)
             .animation(.spring(duration: 0.4, bounce: 0.2), value: isOut)
             .animation(.spring(duration: 0.35, bounce: 0.2), value: pal.isVoiceMode)
@@ -245,7 +249,8 @@ struct PalOverlay: View {
                 .blur(radius: 22)
                 .position(layout.palCenter)
                 .allowsHitTesting(false)
-                .animation(.easeOut(duration: 0.15), value: level)
+                // A spring: the level changes many times a second (see stage).
+                .animation(.smooth(duration: 0.15), value: level)
                 .transition(.opacity)
         }
     }

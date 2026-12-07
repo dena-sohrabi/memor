@@ -214,9 +214,19 @@ struct PalCloud: Shape {
 }
 
 /// Floats up and down a little, over and over. Still with Reduce Motion on.
+///
+/// Worked out from the clock and drawn with `visualEffect`, not animated,
+/// so it adds nothing to SwiftUI's running animations however long she
+/// works. (Memor was stopped by the system with animations piled up on
+/// the main thread; a loop that never finishes, under words that change
+/// many times a second, is the kind of thing that does that.)
 private struct PalBob: ViewModifier {
     /// Each piece of the thought keeps its own time.
     let delay: Double
+
+    /// Up and back down, in seconds.
+    private static let period: Double = 3.2
+    private static let height: CGFloat = 3
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -224,10 +234,11 @@ private struct PalBob: ViewModifier {
         if reduceMotion {
             content
         } else {
-            content.phaseAnimator([false, true]) { view, isUp in
-                view.offset(y: isUp ? -3 : 0)
-            } animation: { _ in
-                .easeInOut(duration: 1.6).delay(delay)
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in
+                let time = timeline.date.timeIntervalSinceReferenceDate - delay
+                // Eases in and out at the top and bottom, like the curve it had.
+                let lift = CGFloat((1 - cos(2 * Double.pi * time / Self.period)) / 2) * Self.height
+                content.visualEffect { view, _ in view.offset(y: -lift) }
             }
         }
     }

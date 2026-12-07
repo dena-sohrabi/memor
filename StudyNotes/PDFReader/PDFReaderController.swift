@@ -1426,7 +1426,13 @@ extension PDFReaderController: PalPage {
         guard lower <= last else { return "This PDF has only \(document.pageCount) pages." }
         let range = lower...min(max(pages.upperBound, lower), last)
         return range.map { index in
-            let text = document.page(at: index)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            // This runs on the main thread: a scanned page's text would be
+            // recognized right here, and a long scan would freeze Memor
+            // until the system stopped it. look_at reads those.
+            let text = autoreleasepool {
+                guard let page = document.page(at: index), page.hasTextLayer else { return "" }
+                return page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
             return "Page \(index + 1):\n" + (text.isEmpty ? "(no text: it may be a scan or a picture; use look_at to see it)" : text)
         }
         .joined(separator: "\n\n")

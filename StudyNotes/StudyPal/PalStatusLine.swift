@@ -36,20 +36,31 @@ private struct PalShimmer: ViewModifier {
             .foregroundStyle(.secondary)
             .overlay {
                 if !reduceMotion {
+                    // The light moves by where the gradient starts and ends,
+                    // not by moving a view: nothing's laid out again each
+                    // frame, and no animation around it (her bubble's, as
+                    // her words stream in) catches it and piles up.
                     TimelineView(.animation) { timeline in
                         let time = timeline.date.timeIntervalSinceReferenceDate
-                        let phase = CGFloat(time.truncatingRemainder(dividingBy: Self.cycle) / Self.cycle)
+                        let phase = time.truncatingRemainder(dividingBy: Self.cycle) / Self.cycle
+                        // The band is 40% of the width and sweeps from just
+                        // off the left edge to just off the right.
+                        let start = -0.4 + 1.4 * phase
                         content
                             .foregroundStyle(.primary)
                             .mask {
-                                GeometryReader { proxy in
-                                    let band = max(proxy.size.width * 0.4, 48)
-                                    LinearGradient(colors: [.clear, .black, .clear], startPoint: .leading, endPoint: .trailing)
-                                        .frame(width: band)
-                                        .offset(x: -band + (proxy.size.width + band) * phase)
-                                }
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .clear, location: 0),
+                                        .init(color: .black, location: 0.5),
+                                        .init(color: .clear, location: 1),
+                                    ],
+                                    startPoint: UnitPoint(x: start, y: 0.5),
+                                    endPoint: UnitPoint(x: start + 0.4, y: 0.5)
+                                )
                             }
                     }
+                    .transaction { $0.animation = nil }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 }

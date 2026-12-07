@@ -1057,31 +1057,79 @@ enum PalLibrary {
         }
         let phrase = words.max { $0.count < $1.count } ?? query
         let inPDFs = await Task.detached(priority: .userInitiated) { searchPDFs(files, for: query, fallback: phrase) }.value
-        found += inPDFs
+        found += inPDFs.hits
+        let notes = inPDFs.notes.map { "\n" + $0 }.joined()
 
-        guard !found.isEmpty else { return "“\(query)” doesn't come up in their titles, typed notes or PDFs. (Handwriting can't be searched.)" }
-        return found.prefix(300).joined(separator: "\n") + (found.count > 300 ? "\n…and \(found.count - 300) more. Search for something narrower to see them." : "")
+        guard !found.isEmpty else { return "“\(query)” doesn't come up in their titles, typed notes or PDFs. (Handwriting can't be searched.)" + notes }
+        return found.prefix(300).joined(separator: "\n") + (found.count > 300 ? "\n…and \(found.count - 300) more. Search for something narrower to see them." : "") + notes
     }
 
-    /// The text of PDFs, searched away from the main thread.
-    private nonisolated static func searchPDFs(_ files: [(title: String, id: UUID, fileName: String)], for query: String, fallback: String) -> [String] {
+    /// The text of PDFs, searched away from the main thread, a page at a
+    /// time. Scanned pages are skipped: searching them means recognizing
+    /// their text first, which over a whole library took minutes and
+    /// gigabytes and got Memor stopped by the system. It stops after a few
+    /// seconds, and the notes say what it couldn't search.
+    private nonisolated static func searchPDFs(_ files: [(title: String, id: UUID, fileName: String)], for query: String, fallback: String) -> (hits: [String], notes: [String]) {
+        let deadline = Date.now.addingTimeInterval(8)
+        let perPDF = 20
         var found: [String] = []
-        for file in files {
-            guard let url = PDFFiles.localURL(id: file.id, fileName: file.fileName),
-                  let document = PDFDocument(url: url), !document.isLocked else { continue }
-            var hits = document.findString(query, withOptions: [.caseInsensitive, .diacriticInsensitive])
-            if hits.isEmpty, fallback != query {
-                hits = document.findString(fallback, withOptions: [.caseInsensitive, .diacriticInsensitive])
+        var scans: [String] = []
+        var unsearched = 0
+        for (number, file) in files.enumerated() {
+            if Date.now > deadline {
+                unsearched = files.count - number
+                break
             }
-            for hit in hits.prefix(20) {
-                guard let page = hit.pages.first else { continue }
-                let line = hit.copy() as? PDFSelection
-                line?.extendForLineBoundaries()
-                let text = (line?.string ?? hit.string ?? "").replacingOccurrences(of: "\n", with: " ")
-                found.append("PDF “\(file.title)”, page \(document.index(for: page) + 1): \(String(text.prefix(200)))")
+            autoreleasepool {
+                guard let url = PDFFiles.localURL(id: file.id, fileName: file.fileName),
+                      let document = PDFDocument(url: url), !document.isLocked else { return }
+                var hits: [String] = []
+                var fallbackHits: [String] = []
+                var hasScans = false
+                for index in 0..<document.pageCount where hits.count < perPDF && Date.now <= deadline {
+                    autoreleasepool {
+                        guard let page = document.page(at: index) else { return }
+                        guard page.hasTextLayer else {
+                            hasScans = true
+                            return
+                        }
+                        guard let text = page.string, !text.isEmpty else { return }
+                        let place = "PDF “\(file.title)”, page \(index + 1): "
+                        let lines = matchingLines(in: text, for: query, limit: perPDF - hits.count)
+                        hits += lines.map { place + $0 }
+                        if lines.isEmpty, fallback != query, fallbackHits.count < perPDF {
+                            fallbackHits += matchingLines(in: text, for: fallback, limit: perPDF - fallbackHits.count).map { place + $0 }
+                        }
+                    }
+                }
+                found += hits.isEmpty ? fallbackHits : hits
+                if hasScans { scans.append("“\(file.title)”") }
             }
         }
-        return found
+        var notes: [String] = []
+        if !scans.isEmpty {
+            notes.append("Scanned pages weren't searched (their text has to be recognized first) in " + scans.prefix(10).joined(separator: ", ") + (scans.count > 10 ? " and \(scans.count - 10) more" : "") + ". look_at a page to read it.")
+        }
+        if unsearched > 0 {
+            notes.append("\(unsearched) more PDF\(unsearched == 1 ? "" : "s") weren't searched in time.")
+        }
+        return (found, notes)
+    }
+
+    /// Each place the words come up in a page's text, with some of the line
+    /// around them.
+    private nonisolated static func matchingLines(in text: String, for words: String, limit: Int) -> [String] {
+        var lines: [String] = []
+        var rest = text.startIndex..<text.endIndex
+        while lines.count < limit, let found = text.range(of: words, options: [.caseInsensitive, .diacriticInsensitive], range: rest) {
+            let line = text.lineRange(for: found)
+            let start = text.index(found.lowerBound, offsetBy: -80, limitedBy: line.lowerBound) ?? line.lowerBound
+            let end = text.index(found.upperBound, offsetBy: 120, limitedBy: line.upperBound) ?? line.upperBound
+            let piece = text[start..<end].replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+            lines.append(String(piece.prefix(200)))
+            rest = found.upperBound..<text.endIndex
+        }
+        return lines
     }
 }
 
