@@ -941,7 +941,8 @@ nonisolated enum PalInk {
         var pen = Pen(color: color, width: penWidth, speed: 650)
         for item in items {
             let style = item.style
-            let lineColor = style.color ?? color
+            // Lines as easy to see as her writing: a pale one goes deeper.
+            let lineColor = PalInkReading.readable(style.color ?? color)
             let closed = item.paths.filter { $0.count > 2 }
             if let wash = style.fill ?? (style.fillsWithLineColor ? lineColor : nil), !closed.isEmpty {
                 let size = closed.flatMap { $0 }.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
@@ -949,7 +950,7 @@ nonisolated enum PalInk {
                 // A painter's slant, a little different each time.
                 let slant = (-20 + 8 * random.signed()) * .pi / 180
                 let across = CGVector(dx: -sin(slant), dy: cos(slant))
-                pen.ink = PKInk(.watercolor, color: wash)
+                pen.ink = PKInk(.watercolor, color: pigment(wash))
                 pen.width = brush
                 for line in brushLines(closed, width: brush, across: across) {
                     handLine(line, size: brush * 6, pen: &pen, random: &random)
@@ -958,7 +959,7 @@ nonisolated enum PalInk {
                 if let shade = style.shade {
                     // Two layers toward the shadow side: a soft one, and a
                     // deeper one at the edge, for a sense of its roundness.
-                    pen.ink = PKInk(.watercolor, color: deeper(wash))
+                    pen.ink = PKInk(.watercolor, color: deeper(pigment(wash)))
                     pen.width = brush * 0.8
                     for from in [0.5, 0.78] as [CGFloat] {
                         for line in brushLines(closed, width: brush * 0.8, across: shade, from: from) {
@@ -1070,6 +1071,26 @@ nonisolated enum PalInk {
         }
         if !current.isEmpty { result.append(current) }
         return result.filter { $0.count > 1 }
+    }
+
+    /// The paint for a wash meant to show as `color`. Watercolor goes on
+    /// see-through, so a pale color (the soft tints she's asked for) is
+    /// mixed richer and deeper, in the same hue, or it hardly shows on white
+    /// paper: her brush moved, and nothing seemed to be there.
+    private static func pigment(_ color: UIColor) -> UIColor {
+        guard PalInkReading.lightness(of: color) > 0.6 else { return color }
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        guard color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else { return color }
+        // A pale gray: a soft gray wash.
+        guard saturation > 0.08 else { return UIColor(white: 0.6, alpha: 1) }
+        let richer = max(saturation, 0.42)
+        var level = min(brightness, 0.9)
+        var mixed = UIColor(hue: hue, saturation: richer, brightness: level, alpha: 1)
+        while PalInkReading.lightness(of: mixed) > 0.6, level > 0.4 {
+            level -= 0.03
+            mixed = UIColor(hue: hue, saturation: richer, brightness: level, alpha: 1)
+        }
+        return mixed
     }
 
     /// A deeper shade of a paint color, for its shadow side.
