@@ -308,19 +308,22 @@ enum PalInkReading {
         )
     }
 
-    /// How thick her pen is for writing `letterHeight` tall: as thick as
-    /// theirs, for its size, but never so thin it's hard to read (a fine
-    /// pen makes hers spidery and faint, like pencil next to the book's
-    /// print), and never under about a point, however small the writing
-    /// (small writing tucked between a book's lines is where it fades most).
-    /// Bold is about half as thick again. Neither gets so thick for its
-    /// size that the letters clog up.
+    /// How thick her pen is for writing `letterHeight` tall: a good fine
+    /// pen, the same weight every time (about a ninth of the letters'
+    /// height), leaning a little toward theirs. Never so thin it's faint,
+    /// never under about a point however small the writing (small writing
+    /// tucked between a book's lines is where it fades most), and never so
+    /// heavy it looks like marker. Bold is a third thicker: a heading, or
+    /// the one word that matters.
     static func penWidth(_ style: Style, letterHeight: CGFloat, bold: Bool) -> CGFloat {
-        // Never thinner than a sixth of the letters' height: a thin pen
-        // came out faint, hard to see at some sizes and zooms.
-        let matched = max(style.penWidth * letterHeight / max(style.letterHeight, 1), letterHeight * 0.16, 1.1)
-        guard bold else { return min(matched, max(letterHeight * 0.21, 1.1)) }
-        return min(max(matched * 1.55, letterHeight * 0.18, 1.35), max(letterHeight * 0.27, 1.35))
+        // Theirs, for writing this size, pulled most of the way to her own
+        // weight, so a thick or fine pen of theirs doesn't make hers
+        // heavy one day and faint the next.
+        let theirs = style.penWidth * letterHeight / max(style.letterHeight, 1)
+        let usual = letterHeight * 0.11
+        let pen = min(max(usual + (theirs - usual) * 0.25, letterHeight * 0.095), letterHeight * 0.13)
+        guard bold else { return max(pen, 1) }
+        return max(min(pen * 1.35, letterHeight * 0.165), 1.25)
     }
 
     /// The lightest her ink may be (see `lightness`): about as light as a
@@ -365,14 +368,16 @@ extension PalInk.Sketch {
     /// writes on this page (`style`): a little smaller than her notes (and
     /// smaller still on a small drawing), in the drawing's `color` made easy
     /// to read, clear of what's on the page (`strokes` and `boxes`). Never
-    /// much smaller than `readable`, the size that reads easily on screen.
+    /// much smaller than `readable`, the size that reads easily on screen,
+    /// even a label she gave a small size (a small note beside a small
+    /// picture came out too tiny to see).
     func labelled(_ labels: [PalInk.SketchLabel], style: PalInkReading.Style, color: UIColor, readable: CGFloat, clearOf strokes: [PKStroke], boxes: [CGRect]) -> PalInk.Sketch {
         guard !labels.isEmpty else { return self }
         let letterHeight = max(min(style.letterHeight * 0.85, max(scale * 4.5, 8)), readable * 0.85)
         let area = (self.strokes.isEmpty ? CGRect(origin: origin, size: CGSize(width: scale * 100, height: scale * 100)) : bounds)
             .insetBy(dx: -letterHeight * 12, dy: -letterHeight * 8)
         let clearance = PalClearance(strokes: strokes, boxes: boxes, near: area)
-        return labelled(labels, letterHeight: letterHeight, color: PalInkReading.readable(color), penWidth: {
+        return labelled(labels, letterHeight: letterHeight, smallest: readable * 0.85, color: PalInkReading.readable(color), penWidth: {
             PalInkReading.penWidth(style, letterHeight: $0, bold: false)
         }, clearance: clearance)
     }

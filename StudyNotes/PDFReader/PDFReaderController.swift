@@ -730,6 +730,12 @@ extension PDFReaderController: PalPage {
         document.page(at: index)?.bounds(for: .cropBox).size ?? .zero
     }
 
+    /// A page's ink, with what she's still writing on it.
+    private func palInk(on index: Int) -> [PKStroke] {
+        let pending = overlays[index].map { PalHand.shared.pendingStrokes(on: $0.canvasView) } ?? []
+        return ink(on: index).strokes + pending
+    }
+
     /// A page's ink: from its overlay when it's on screen, or as saved.
     private func ink(on index: Int) -> PKDrawing {
         if let overlay = overlays[index] { return overlay.canvasView.drawing }
@@ -1217,7 +1223,7 @@ extension PDFReaderController: PalPage {
         }
         let page = CGRect(origin: .zero, size: pageSize(index))
         var taken = printAndItems(on: index)
-        taken += ink(on: index).strokes.map(\.renderBounds)
+        taken += palInk(on: index).map(\.renderBounds)
         taken += palPlaced
         let preferred = place.preferredSpot(for: size, besideGap: 12) ?? CGPoint(x: 40, y: 60)
         let spot = PalSpot.find(for: size, preferred: preferred, visible: page, taken: taken, below: page.maxY - size.height - 8)
@@ -1330,7 +1336,7 @@ extension PDFReaderController: PalPage {
                 // A spot she picked can land on the print or on writing:
                 // the nearest clear one instead.
                 let wanted = CGRect(origin: origin, size: area)
-                let clearance = PalClearance(strokes: overlay.canvasView.drawing.strokes, boxes: printAndItems(on: index),
+                let clearance = PalClearance(strokes: palInk(on: index), boxes: printAndItems(on: index),
                                              near: wanted.insetBy(dx: -height * 8, dy: -height * 8))
                 spot = clamped(clearance.clearSpot(for: wanted, step: height * 0.5, rings: 10, margin: -2).origin, size: area, on: index)
             } else {
@@ -1423,7 +1429,8 @@ extension PDFReaderController: PalPage {
 
         let style = PalInkReading.style(of: overlay.canvasView.drawing, fallbackHeight: 10)
         let penWidth = max(style.penWidth, 1.6)
-        let paint = color ?? PalColor.red
+        // As easy to see as her writing: a pale color goes deeper.
+        let paint = PalInkReading.readable(color ?? PalColor.red)
         let all = pieces.dropFirst().reduce(first.rect) { $0.union($1.rect) }
         // Lines under or through each line of it; one mark around all of
         // it; a tick or cross after its last line.
@@ -1457,7 +1464,7 @@ extension PDFReaderController: PalPage {
             penWidth: penWidth ?? max(style.penWidth, 1.6, 1.8 / max(pdfView.scaleFactor, 0.05)),
             seed: UInt64.random(in: 1...UInt64.max)
         ).labelled(labels, style: style, color: color ?? style.color, readable: readableLetterHeight,
-                   clearOf: overlay.canvasView.drawing.strokes, boxes: printAndItems(on: index))
+                   clearOf: palInk(on: index), boxes: printAndItems(on: index))
         guard !sketch.strokes.isEmpty else {
             return ("There was nothing to draw. Give each stroke as pen commands (M 10 10 L 50 50) or as x y numbers.", true)
         }

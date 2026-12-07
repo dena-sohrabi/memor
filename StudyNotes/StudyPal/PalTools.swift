@@ -41,7 +41,9 @@ enum PalTools {
     /// What a tool needs from the talk it's in.
     struct Context {
         /// What was circled with the message she's answering, if anything.
-        let circle: PalCircle?
+        /// (A lesson that turns to the board and back points it at the page
+        /// again, opened anew.)
+        var circle: PalCircle?
         /// Shows options and waits for the pick.
         let offerChoices: (_ question: String, _ options: [PalChoice.Option]) async -> String
         /// In a lesson (`PalLesson`): what it put on the page just before,
@@ -126,7 +128,7 @@ enum PalTools {
                       "above_text": ["type": ["string", "null"], "description": "PDF only: a word or two of the PDF's text, exactly as on the page, to write just above, centered over them. Null otherwise."],
                       "below_text": ["type": ["string", "null"], "description": "PDF only: a word or two of the PDF's text, exactly as on the page, to write just below, centered under them. Null otherwise."],
                       "letter_height": ["type": ["number", "null"], "description": "Height of a capital letter, in page points. Null to match their handwriting."],
-                      "bold": ["type": "boolean", "description": "Thicker, bolder ink that's easier to read. Use it when they find your writing thin or hard to read (and remember that they like it bold), or for a heading."],
+                      "bold": ["type": "boolean", "description": "A slightly thicker pen, for a heading or the one key word. Everything else in your usual pen: it's already clear, and too much bold looks heavy. If they find your writing hard to read, write it bigger (letter_height) rather than bold."],
                       "color": color]),
             function("add_note",
                      "Add a typed note to the page, in the page's own text style. For longer text, or where their notes are typed. Plain text with simple line breaks.",
@@ -145,13 +147,13 @@ enum PalTools {
                       "to_y": ["type": ["number", "null"]],
                       "color": color]),
             function("draw",
-                     "Draw by hand on the page, in ink: a diagram, a graph, a sketch or a simple picture (a cell, a circuit, a triangle with its angles, boxes joined by arrows, a little plant). Give a box on the page to draw in, and the strokes inside it in the box's own coordinates: its longer side runs from 0 to 100 and the other side in proportion (a box 300 wide and 150 tall runs x 0–100, y 0–50), with y growing down. Each stroke is one pen line, as pen commands: M x y moves the pen, L x y draws a straight line, H x and V y go straight across or down to there, Q cx cy x y and C c1x c1y c2x c2y x y draw curves, A cx cy rx ry start sweep draws part of an ellipse (in degrees, 0 at the right and 90 at the bottom; on its own, A cx cy rx ry 0 360 is a whole ellipse), Z closes the shape. Or give just numbers, x y x y …, for a smooth freehand line through those points. Draw it the way a good teacher draws on the board: the real shapes of things, recognizable at a glance, not boxes standing in for them (boxes and arrows only for a flowchart). Outline with curves (C, Q, or freehand points; points that end where they began make a smooth closed shape), ellipses and arcs, then the telling details inside. Label it in the same call with labels, written by hand right after the strokes, each beside a point of the drawing in the same coordinates: the numbers along an axis and its name, the names of parts (set off to the side with a line to the part, lined up in a column, like a textbook figure), values, a short note at a peak. Labels never overlap: each moves to the nearest clear place. A dashed line is short pieces (M 0 40 H 3 M 6 40 H 9 …). The result says where the drawing's points are on the page. Afterwards look_at it to check, unless it's part of a lesson (teach).",
+                     "Draw by hand on the page, in ink: a diagram, a graph, a sketch or a simple picture (a cell, a circuit, a triangle with its angles, boxes joined by arrows, a little plant). Give a box on the page to draw in, and the strokes inside it in the box's own coordinates: its longer side runs from 0 to 100 and the other side in proportion (a box 300 wide and 150 tall runs x 0–100, y 0–50), with y growing down. Each stroke is one pen line, as pen commands: M x y moves the pen, L x y draws a straight line, H x and V y go straight across or down to there, Q cx cy x y and C c1x c1y c2x c2y x y draw curves, A cx cy rx ry start sweep draws part of an ellipse (in degrees, 0 at the right and 90 at the bottom; on its own, A cx cy rx ry 0 360 is a whole ellipse), Z closes the shape. Or give just numbers, x y x y …, for a smooth freehand line through those points. Draw it the way a good teacher draws on the board: the real shapes of things, recognizable at a glance, not boxes standing in for them (boxes and arrows only for a flowchart). Outline with curves (C, Q, or freehand points; points that end where they began make a smooth closed shape), ellipses and arcs, then the telling details inside. Label it in the same call with labels, written by hand right after the strokes, each beside a point of the drawing in the same coordinates: the numbers along an axis and its name, the names of parts (set off to the side with a line to the part, lined up in a column, like a textbook figure), values, a short note at a peak. Labels never overlap: each moves to the nearest clear place. Style a stroke like an illustrator, with words in brackets at its start: [bold] for an outline, [fine] for inner details, a color ([green], [#8B5A2B]), [dashed]; and paint: [fill=#CDEAC0] washes the inside of the stroke's closed shape in watercolor, shade=bottom-right (or left, top, top-left…) adds a deeper wash on the side away from the light, for roundness, and noline paints with no outline (a shadow, water). Use colors that show clearly on paper, never white or near-white. Each painted shape is its own stroke, closed (Z, or points that end where they began); paint back to front, big shapes first and the details over them. The result says where the drawing's points are on the page. Afterwards look_at it to check, unless it's part of a lesson (teach).",
                      ["page": page, "pdf_page": pdfPage,
                       "x": ["type": ["number", "null"], "description": "Left edge of the box, in page points. Null to let Memor find a free spot beside what they circled, or in view."],
                       "y": ["type": ["number", "null"], "description": "Top edge of the box, in page points. Null together with x."],
                       "width": ["type": "number", "description": "Width of the box, in page points."],
                       "height": ["type": "number", "description": "Height of the box, in page points."],
-                      "strokes": ["type": "array", "items": ["type": "string"], "description": "The pen lines, in the order you'd draw them, like \"M 10 40 L 90 40\", \"A 50 25 20 20 0 360\" or \"10 30 30 10 50 30 70 10\"."],
+                      "strokes": ["type": "array", "items": ["type": "string"], "description": "The pen lines, in the order you'd draw them, like \"M 10 40 L 90 40\", \"[bold fill=#F6D6C9 shade=bottom-right] A 50 25 20 20 0 360\" or \"[fine] 10 30 30 10 50 30 70 10\"."],
                       "labels": [
                         "type": ["array", "null"],
                         "description": "Labels in handwriting, written after the strokes, in this order. Null for none.",
@@ -163,7 +165,7 @@ enum PalTools {
                                 "y": ["type": "number"],
                                 "side": ["type": ["string", "null"], "enum": (PalInk.SketchLabel.Side.allCases.map(\.rawValue) as [Any]) + [NSNull()],
                                          "description": "Where the label goes from its point: right (the default) or left of it, centered up and down (numbers on a y axis go left of their tick); above or below it, centered across (numbers on an x axis go below); or center, on it."] as [String: Any],
-                                "size": ["type": ["number", "null"], "description": "Height of its capital letters in the drawing's units. Null for the usual size, small and clear."],
+                                "size": ["type": ["number", "null"], "description": "Height of its capital letters in the drawing's units, for a bigger label (a title). Null for the usual size, small and clear; a label never comes out smaller than that, so small notes stay readable."],
                                 "to_x": ["type": ["number", "null"], "description": "The part it names, for a line from the label to it, the way a textbook labels a figure: the label set off to the side (x, y) and a line to the part (to_x, to_y). Null for no line."],
                                 "to_y": ["type": ["number", "null"]],
                                 "color": color,
@@ -327,9 +329,28 @@ enum PalTools {
 
     // MARK: Running
 
-    static func run(name: String, arguments: String, context: Context) async -> Outcome {
+    /// Tools that can go ahead while her hand is still writing: they add
+    /// something new (it waits its turn for her hand, and keeps clear of
+    /// what she's writing), or don't touch the page at all. Every other
+    /// tool waits until what she's writing is down, so it sees it, and so
+    /// the page doesn't change under her pen.
+    private static let runsWhileWriting: Set<String> = [
+        "write_by_hand", "mark", "draw", "add_note", "highlight_text", "add_image_from_web", "draw_picture",
+        "search_notes", "remember", "recall", "set_reminder", "list_reminders", "cancel_reminder",
+        "list_library", "list_pages", "read_pages", "study_history", "get_topics", "update_topics",
+        "add_to_calendar", "copy_to_clipboard",
+    ]
+
+    /// Runs one of her tools. `waitsForWriting`: returns only once her hand
+    /// has written out what the tool put on the page (a lesson, whose steps
+    /// keep pace with her voice). Without it, her mind goes on while her
+    /// hand writes, and only tools that need the page as it will be wait.
+    static func run(name: String, arguments: String, context: Context, waitsForWriting: Bool = true) async -> Outcome {
         guard let input = (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) as? [String: Any] else {
             return .text("The arguments weren't valid JSON.", isError: true)
+        }
+        if !waitsForWriting, PalHand.shared.isWriting, !runsWhileWriting.contains(name) {
+            await PalHand.shared.finished()
         }
         if let outcome = await PalAppTools.run(name: name, input: input, context: context) {
             // What she did in the library, like opening a notebook.
@@ -374,13 +395,15 @@ enum PalTools {
         }
         let place = placement(for: input, on: page, context: context)
         let outcome = runOnPage(name, input, page: page, place: place)
-        // The view follows what she's writing, so they can watch it.
+        // The view follows what she's writing, so they can watch it: when
+        // her pen gets to it.
         if !outcome.isError, let shown = shownFrame(name, input, outcome, on: page, pageIndex: place.pageIndex) {
-            page.palFollow(shown, pageIndex: place.pageIndex)
+            let pageIndex = place.pageIndex
+            PalHand.shared.whenLastStarts { [weak page] in page?.palFollow(shown, pageIndex: pageIndex) }
         }
-        // Her hand writes it out on the page before she goes on, so what
-        // she does next (a look to check it) sees it there.
-        if PalHand.shared.isWriting { await PalHand.shared.finished() }
+        // In a lesson, her hand writes it out before the step is over, in
+        // time with her voice.
+        if waitsForWriting, PalHand.shared.isWriting { await PalHand.shared.finished() }
         record(name, input, outcome, on: page, pageIndex: place.pageIndex)
         return outcome
     }

@@ -59,7 +59,7 @@ nonisolated enum PalInk {
             let drift = Wave(&random, amplitude: 0.02 * letterHeight, wavelength: 7 * letterHeight)
             for letter in line.letters {
                 guard !letter.glyph.strokes.isEmpty else {
-                    pen.pause(0.15)
+                    pen.pause(0.13 + 0.08 * Double(random.unit()))
                     continue
                 }
                 // Each letter comes out a little different (size, lean and
@@ -83,11 +83,11 @@ nonisolated enum PalInk {
                         points.append(CGPoint(x: pageX, y: baseline - y * letterHeight + drift.offset(at: pageX - origin.x)))
                     }
                     pen.draw(points)
-                    pen.pause(0.05)
+                    pen.pause(0.035 + 0.035 * Double(random.unit()))
                 }
-                pen.pause(0.08)
+                pen.pause(0.05 + 0.06 * Double(random.unit()))
             }
-            pen.pause(0.35)
+            pen.pause(0.3 + 0.12 * Double(random.unit()))
         }
         return Writing(strokes: pen.strokes, bounds: pen.bounds ?? empty.bounds)
     }
@@ -110,15 +110,16 @@ nonisolated enum PalInk {
     }
 
     /// The pen for writing `letterHeight` tall: as thick as asked, but kept
-    /// near the font's own line (from 80% of it to three times it, or a
+    /// near the font's own line (from 65% of it to three times it, or a
     /// bold pen's thickness for the size when the font's line is very
-    /// fine), so the traced letters look the way the font draws them and
-    /// bold still comes out bold.
+    /// fine), so the traced letters keep their shape. (The font is a bold
+    /// one; a finer pen than its line reads as neat handwriting, not as
+    /// marker.)
     private static func fontPen(_ asked: CGFloat, letterHeight: CGFloat) -> CGFloat {
         let asked = max(asked, 0.1)
         guard let handFont else { return asked }
         let line = handFont.thickness * letterHeight
-        return min(max(asked, line * 0.8), max(line * 3, letterHeight * 0.27, 1.35))
+        return min(max(asked, line * 0.65), max(line * 3, letterHeight * 0.27, 1.35))
     }
 
     // MARK: Layout
@@ -397,11 +398,13 @@ nonisolated enum PalInk {
     // MARK: The pen
 
     /// Turns lists of page points into PencilKit strokes, moving at a natural
-    /// speed (slower at the ends, a touch lighter too) and keeping track of
-    /// the area the ink covers.
+    /// speed (slower at the ends and round the bends, a touch lighter at the
+    /// ends, a touch heavier going down than up, like a real pen) and keeping
+    /// track of the area the ink covers.
     private struct Pen {
-        let ink: PKInk
-        let width: CGFloat
+        /// Changed between strokes for a sketch's colors, weights and paint.
+        var ink: PKInk
+        var width: CGFloat
         /// Points per second.
         let speed: CGFloat
         let start = Date()
@@ -431,6 +434,7 @@ nonisolated enum PalInk {
             // Dots (on i, j, !, :) stay round and full.
             let isDot = total < width * 1.5
             let ramp = min(total * 0.35, max(width * 2.5, 5))
+            let (slowing, weight) = Self.feel(of: points, lengths: lengths, reach: speed / 25)
 
             var controlPoints: [PKStrokePoint] = []
             controlPoints.reserveCapacity(points.count + 1)
@@ -441,10 +445,11 @@ nonisolated enum PalInk {
                 let s = lengths[index]
                 let pressure = isDot ? 1 : PalInk.smoothstep(min(s, total - s) / ramp)
                 if index > 0 {
-                    let moved = TimeInterval((s - lengths[index - 1]) / (speed * (0.45 + 0.55 * pressure)))
+                    let bend = (slowing[index - 1] + slowing[index]) / 2
+                    let moved = TimeInterval((s - lengths[index - 1]) / (speed * (0.45 + 0.55 * pressure) * bend))
                     time += max(moved, 0.001)
                 }
-                let size = width * (isDot ? 1.1 : 0.78 + 0.22 * pressure)
+                let size = width * (isDot ? 1.1 : (0.78 + 0.22 * pressure) * weight[index])
                 let location = points[index]
                 controlPoints.append(PKStrokePoint(
                     location: location,
@@ -478,6 +483,42 @@ nonisolated enum PalInk {
             clock += time
             let box = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
             bounds = bounds?.union(box) ?? box
+        }
+
+        /// How a hand moves along a line, point by point: how much it slows
+        /// for the bends (1 on a straight, down to about a third at a sharp
+        /// corner), and how much ink it lays (1 going down, a little less
+        /// going up or across). `reach`: how big a bend has to be to slow it
+        /// down, in page points (about a letter's bowl for writing).
+        static func feel(of points: [CGPoint], lengths: [CGFloat], reach: CGFloat) -> (slowing: [CGFloat], weight: [CGFloat]) {
+            let count = points.count
+            var slowing = [CGFloat](repeating: 1, count: count)
+            var weight = [CGFloat](repeating: 1, count: count)
+            guard count > 2 else { return (slowing, weight) }
+            var turn = [CGFloat](repeating: 0, count: count)
+            for index in 1..<(count - 1) {
+                let before = CGPoint(x: points[index].x - points[index - 1].x, y: points[index].y - points[index - 1].y)
+                let after = CGPoint(x: points[index + 1].x - points[index].x, y: points[index + 1].y - points[index].y)
+                let a = hypot(before.x, before.y), b = hypot(after.x, after.y)
+                guard a > 0.0001, b > 0.0001 else { continue }
+                let cosine = min(max((before.x * after.x + before.y * after.y) / (a * b), -1), 1)
+                // How sharply it turns here, for its size.
+                turn[index] = min(acos(cosine) / max((a + b) / 2, 0.0001) * max(reach, 1), 3)
+                // Going down (y grows down) lays a little more ink.
+                let dy = points[index + 1].y - points[index - 1].y
+                let span = hypot(points[index + 1].x - points[index - 1].x, dy)
+                weight[index] = span > 0.0001 ? 0.9 + 0.1 * max(dy / span, 0) : 1
+            }
+            weight[0] = weight[1]
+            weight[count - 1] = weight[count - 2]
+            // Eased over a few points either side, so the pen eases into a
+            // bend and out of it.
+            for index in 0..<count {
+                let low = max(index - 2, 0), high = min(index + 2, count - 1)
+                let near = turn[low...high].reduce(0, +) / CGFloat(high - low + 1)
+                slowing[index] = 1 / (1 + 0.6 * near)
+            }
+            return (slowing, weight)
         }
     }
 
@@ -631,22 +672,26 @@ nonisolated enum PalInk {
     /// goes by each path's own size.
     private static func byHand(_ paths: [[CGPoint]], color: UIColor, penWidth: CGFloat, size: CGFloat?, random: inout SplitMix64) -> Pen {
         var pen = Pen(color: color, width: penWidth, speed: 650)
-        let step = max(penWidth * 0.5, 0.5)
         for path in paths {
-            let reach = size ?? extent(of: path)
-            let wanderX = Wave(&random, amplitude: min(max(reach * 0.005, 0.3), 1.2), wavelength: max(reach * 0.4, 30))
-            let wanderY = Wave(&random, amplitude: min(max(reach * 0.005, 0.3), 1.2), wavelength: max(reach * 0.45, 34))
-            let samples = resample(path, step: step)
-            let total = samples.last?.s ?? 0
-            let points = samples.map { sample -> CGPoint in
-                let fade = min(1, min(sample.s, total - sample.s) / max(total * 0.12, 1))
-                return CGPoint(x: sample.point.x + wanderX.offset(at: sample.s) * fade,
-                               y: sample.point.y + wanderY.offset(at: sample.s) * fade)
-            }
-            pen.draw(points)
+            handLine(path, size: size, pen: &pen, random: &random)
             pen.pause(0.15)
         }
         return pen
+    }
+
+    /// One path, inked with the pen as it is, with a hand's slow wander.
+    private static func handLine(_ path: [CGPoint], size: CGFloat?, pen: inout Pen, random: inout SplitMix64) {
+        let reach = size ?? extent(of: path)
+        let wanderX = Wave(&random, amplitude: min(max(reach * 0.005, 0.3), 1.2), wavelength: max(reach * 0.4, 30))
+        let wanderY = Wave(&random, amplitude: min(max(reach * 0.005, 0.3), 1.2), wavelength: max(reach * 0.45, 34))
+        let samples = resample(path, step: max(pen.width * 0.5, 0.5))
+        let total = samples.last?.s ?? 0
+        let points = samples.map { sample -> CGPoint in
+            let fade = min(1, min(sample.s, total - sample.s) / max(total * 0.12, 1))
+            return CGPoint(x: sample.point.x + wanderX.offset(at: sample.s) * fade,
+                           y: sample.point.y + wanderY.offset(at: sample.s) * fade)
+        }
+        pen.draw(points)
     }
 
     /// The longer side of the area a path covers, at least 10 points.
@@ -693,7 +738,9 @@ nonisolated enum PalInk {
         /// to the nearest clear place. `letterHeight` (page points) for
         /// labels that don't give their size; `penWidth` for writing that
         /// tall.
-        func labelled(_ labels: [SketchLabel], letterHeight: CGFloat, color: UIColor, penWidth: (CGFloat) -> CGFloat, clearance: PalClearance) -> Sketch {
+        /// `smallest`: the smallest a label may be, even one given a size
+        /// (the size that reads easily on screen).
+        func labelled(_ labels: [SketchLabel], letterHeight: CGFloat, smallest: CGFloat = 5, color: UIColor, penWidth: (CGFloat) -> CGFloat, clearance: PalClearance) -> Sketch {
             var strokes = self.strokes
             var bounds = self.strokes.isEmpty ? CGRect.null : self.bounds
             var clearance = clearance
@@ -703,7 +750,7 @@ nonisolated enum PalInk {
                 let text = label.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty, label.point.x.isFinite, label.point.y.isFinite else { continue }
                 var height = letterHeight
-                if let size = label.size, size.isFinite, size > 0 { height = min(max(size * scale, 5), 200) }
+                if let size = label.size, size.isFinite, size > 0 { height = min(max(size * scale, smallest, 5), 200) }
                 let size = PalInk.measure(text, letterHeight: height, maxWidth: nil)
                 guard size.width > 0 else { continue }
                 let point = page(label.point)
@@ -791,7 +838,11 @@ nonisolated enum PalInk {
         let box = box.standardized
         let nothing = Sketch(strokes: [], bounds: CGRect(origin: box.origin, size: .zero), origin: box.origin, scale: 1, wasShrunk: false)
         guard box.minX.isFinite, box.minY.isFinite, box.width.isFinite, box.height.isFinite, box.width > 0, box.height > 0 else { return nothing }
-        let paths = strokes.flatMap { sketchPaths($0) }.filter { !$0.isEmpty }
+        let styled = strokes.map { text -> (style: SketchStyle, paths: [[CGPoint]]) in
+            let (style, path) = SketchStyle.read(text)
+            return (style, sketchPaths(path).filter { !$0.isEmpty })
+        }.filter { !$0.paths.isEmpty }
+        let paths = styled.flatMap { $0.paths }
         guard !paths.isEmpty else {
             // No lines (only labels, say): the box's own units.
             return Sketch(strokes: [], bounds: nothing.bounds, origin: box.origin, scale: max(box.width, box.height) / 100, wasShrunk: false)
@@ -818,13 +869,238 @@ nonisolated enum PalInk {
             scale *= fit
             origin = CGPoint(x: box.midX - (minX + maxX) / 2 * scale, y: box.midY - (minY + maxY) / 2 * scale)
         }
-        let placed = paths.map { path in
-            path.map { CGPoint(x: origin.x + $0.x * scale, y: origin.y + $0.y * scale) }
+        let placed = styled.map { item in
+            (style: item.style, paths: item.paths.map { path in
+                path.map { CGPoint(x: origin.x + $0.x * scale, y: origin.y + $0.y * scale) }
+            })
         }
         var random = SplitMix64(seed: seed)
-        let pen = byHand(placed, color: color, penWidth: max(penWidth, 0.1), size: nil, random: &random)
+        let pen = paint(placed, color: color, penWidth: max(penWidth, 0.1), random: &random)
         return Sketch(strokes: pen.strokes, bounds: pen.bounds ?? nothing.bounds, origin: origin, scale: scale, wasShrunk: outside)
     }
+
+    /// How one sketch stroke looks, from the words in brackets at its start
+    /// (`[red bold fill=#FCD5B5 shade=bottom-right] M …`): its line's color
+    /// and weight, a dashed line or none, and paint inside it, with its
+    /// shadow side. A stroke with no brackets is a plain line.
+    struct SketchStyle {
+        var color: UIColor?
+        /// Times the pen's width: bold for outlines, fine for details.
+        var weight: CGFloat = 1
+        var isDashed = false
+        var hasLine = true
+        var fill: UIColor?
+        /// `fill` with no color: a wash of the line's own color.
+        var fillsWithLineColor = false
+        /// Toward its shadow side, on the page (y grows down).
+        var shade: CGVector?
+
+        /// The style at the start of `text`, and the rest of it.
+        static func read(_ text: String) -> (style: SketchStyle, path: String) {
+            var style = SketchStyle()
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("["), let close = trimmed.firstIndex(of: "]") else { return (style, text) }
+            let words = trimmed[trimmed.index(after: trimmed.startIndex)..<close]
+                .split { $0.isWhitespace || $0 == "," || $0 == ";" }
+            for word in words {
+                let parts = word.lowercased().split(separator: "=", maxSplits: 1).map(String.init)
+                guard let key = parts.first else { continue }
+                let value = parts.count > 1 ? parts[1] : nil
+                switch key {
+                case "bold", "thick": style.weight = 1.6
+                case "fine", "thin": style.weight = 0.6
+                case "dashed": style.isDashed = true
+                case "noline", "no-line", "no_line": style.hasLine = false
+                case "fill", "paint":
+                    if let color = PalColor.parse(value) { style.fill = color } else { style.fillsWithLineColor = true }
+                case "shade", "shadow":
+                    style.shade = value.flatMap(direction) ?? CGVector(dx: 0.6, dy: 0.8)
+                case "color": style.color = PalColor.parse(value) ?? style.color
+                default: if let color = PalColor.parse(key) { style.color = color }
+                }
+            }
+            return (style, String(trimmed[trimmed.index(after: close)...]))
+        }
+
+        /// "bottom-right" and the like, as a direction on the page.
+        private static func direction(_ name: String) -> CGVector? {
+            let dx: CGFloat = name.contains("left") ? -1 : name.contains("right") ? 1 : 0
+            let dy: CGFloat = ["top", "up", "upper", "above"].contains { name.contains($0) } ? -1
+                : ["bottom", "down", "lower", "below"].contains { name.contains($0) } ? 1 : 0
+            guard dx != 0 || dy != 0 else { return nil }
+            let length = hypot(dx, dy)
+            return CGVector(dx: dx / length, dy: dy / length)
+        }
+    }
+
+    /// Inks a sketch's strokes in order, each in its own style, the way an
+    /// illustrator works: a stroke's paint first (a watercolor wash in
+    /// back-and-forth strokes, then a deeper wash on its shadow side), and
+    /// its line over it, crisp.
+    private static func paint(_ items: [(style: SketchStyle, paths: [[CGPoint]])], color: UIColor, penWidth: CGFloat, random: inout SplitMix64) -> Pen {
+        var pen = Pen(color: color, width: penWidth, speed: 650)
+        for item in items {
+            let style = item.style
+            // Lines as easy to see as her writing: a pale one goes deeper.
+            let lineColor = PalInkReading.readable(style.color ?? color)
+            let closed = item.paths.filter { $0.count > 2 }
+            if let wash = style.fill ?? (style.fillsWithLineColor ? lineColor : nil), !closed.isEmpty, let paint = pigment(wash) {
+                let size = closed.flatMap { $0 }.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+                let brush = min(max(min(size.width, size.height) / 5, penWidth * 3, 3), 22)
+                // A painter's slant, a little different each time.
+                let slant = (-20 + 8 * random.signed()) * .pi / 180
+                let across = CGVector(dx: -sin(slant), dy: cos(slant))
+                pen.ink = PKInk(.watercolor, color: paint)
+                pen.width = brush
+                for line in brushLines(closed, width: brush, across: across) {
+                    handLine(line, size: brush * 6, pen: &pen, random: &random)
+                    pen.pause(0.03)
+                }
+                if let shade = style.shade {
+                    // Two layers toward the shadow side: a soft one, and a
+                    // deeper one at the edge, for a sense of its roundness.
+                    pen.ink = PKInk(.watercolor, color: deeper(paint))
+                    pen.width = brush * 0.8
+                    for from in [0.5, 0.78] as [CGFloat] {
+                        for line in brushLines(closed, width: brush * 0.8, across: shade, from: from) {
+                            handLine(line, size: brush * 6, pen: &pen, random: &random)
+                            pen.pause(0.03)
+                        }
+                    }
+                }
+                pen.pause(0.12)
+            }
+            guard style.hasLine else { continue }
+            pen.ink = PKInk(.pen, color: lineColor)
+            pen.width = penWidth * style.weight
+            let lines = style.isDashed
+                ? item.paths.flatMap { dashes(of: $0, dash: max(pen.width * 4, 5), gap: max(pen.width * 3, 4)) }
+                : item.paths
+            for line in lines {
+                handLine(line, size: nil, pen: &pen, random: &random)
+                pen.pause(style.isDashed ? 0.04 : 0.15)
+            }
+        }
+        return pen
+    }
+
+    /// Back-and-forth brush lines painting the inside of `shapes` (closed
+    /// outlines in page points; a shape inside another is a hole in it), a
+    /// brush `width` wide, kept just inside the outline. The lines run
+    /// across `across` and the brush moves along it, row by row. `from`
+    /// (0 to 1): start this far along the shape in that direction, to
+    /// paint only its far side (its shadow).
+    private static func brushLines(_ shapes: [[CGPoint]], width: CGFloat, across: CGVector, from: CGFloat = 0) -> [[CGPoint]] {
+        let length = hypot(across.dx, across.dy)
+        guard length > 0.0001, width > 0 else { return [] }
+        // Turned so the rows run across: y along `across`, x along the rows.
+        let a = CGVector(dx: across.dx / length, dy: across.dy / length)
+        let u = CGVector(dx: a.dy, dy: -a.dx)
+        let turned = shapes.map { shape in shape.map { CGPoint(x: $0.x * u.dx + $0.y * u.dy, y: $0.x * a.dx + $0.y * a.dy) } }
+        let ys = turned.joined().map(\.y)
+        guard let low = ys.min(), let high = ys.max(), high > low else { return [] }
+        let spacing = width * 0.62
+        var rows: [CGFloat] = []
+        let start = low + (high - low) * min(max(from, 0), 1)
+        if high - start < width {
+            rows = [(start + high) / 2]
+        } else {
+            var y = start + width * 0.45
+            while y <= high - width * 0.35 {
+                rows.append(y)
+                y += spacing
+            }
+        }
+        // Each row's stretches inside the shapes (even-odd), chained into
+        // zigzags: a stretch carries on the stretch above it it overlaps.
+        var open: [(points: [CGPoint], span: (CGFloat, CGFloat), forward: Bool)] = []
+        var done: [[CGPoint]] = []
+        for y in rows {
+            var xs: [CGFloat] = []
+            for shape in turned where shape.count > 2 {
+                for index in shape.indices {
+                    let p = shape[index], q = shape[(index + 1) % shape.count]
+                    guard (p.y <= y && y < q.y) || (q.y <= y && y < p.y) else { continue }
+                    xs.append(p.x + (y - p.y) * (q.x - p.x) / (q.y - p.y))
+                }
+            }
+            xs.sort()
+            var next: [(points: [CGPoint], span: (CGFloat, CGFloat), forward: Bool)] = []
+            var pair = 0
+            while pair + 1 < xs.count {
+                let inset = width * 0.42
+                var left = xs[pair] + inset, right = xs[pair + 1] - inset
+                pair += 2
+                if right - left < width * 0.15 {
+                    // Narrower than the brush: a dab in the middle.
+                    guard xs[pair - 1] - xs[pair - 2] > width * 0.5 else { continue }
+                    let middle = (xs[pair - 2] + xs[pair - 1]) / 2
+                    left = middle - width * 0.08
+                    right = middle + width * 0.08
+                }
+                if let index = open.firstIndex(where: { $0.span.0 < right && left < $0.span.1 }) {
+                    var chain = open.remove(at: index)
+                    chain.forward.toggle()
+                    chain.points += chain.forward ? [CGPoint(x: left, y: y), CGPoint(x: right, y: y)] : [CGPoint(x: right, y: y), CGPoint(x: left, y: y)]
+                    chain.span = (left, right)
+                    next.append(chain)
+                } else {
+                    next.append(([CGPoint(x: left, y: y), CGPoint(x: right, y: y)], (left, right), true))
+                }
+            }
+            done += open.map { $0.points }
+            open = next
+        }
+        done += open.map { $0.points }
+        // Back onto the page.
+        return done.map { line in line.map { CGPoint(x: $0.x * u.dx + $0.y * a.dx, y: $0.x * u.dy + $0.y * a.dy) } }
+    }
+
+    /// A path as dashes, `dash` long with `gap` between them.
+    private static func dashes(of path: [CGPoint], dash: CGFloat, gap: CGFloat) -> [[CGPoint]] {
+        let period = dash + gap
+        var result: [[CGPoint]] = []
+        var current: [CGPoint] = []
+        for sample in resample(path, step: max(dash / 6, 0.5)) {
+            if sample.s.truncatingRemainder(dividingBy: period) < dash {
+                current.append(sample.point)
+            } else if !current.isEmpty {
+                result.append(current)
+                current = []
+            }
+        }
+        if !current.isEmpty { result.append(current) }
+        return result.filter { $0.count > 1 }
+    }
+
+    /// The paint for a wash meant to show as `color`. Watercolor goes on
+    /// see-through, so a pale color (the soft tints she's asked for) is
+    /// mixed richer and deeper, in the same hue, or it hardly shows on white
+    /// paper: her brush moved, and nothing seemed to be there. Nil for
+    /// near-white, which would show as nothing at all: no wash.
+    private static func pigment(_ color: UIColor) -> UIColor? {
+        guard PalInkReading.lightness(of: color) > 0.6 else { return color }
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        guard color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else { return color }
+        // Near white: nothing to see. A pale gray: a soft gray wash.
+        guard saturation > 0.08 else { return brightness > 0.93 ? nil : UIColor(white: 0.6, alpha: 1) }
+        let richer = max(saturation, 0.42)
+        var level = min(brightness, 0.9)
+        var mixed = UIColor(hue: hue, saturation: richer, brightness: level, alpha: 1)
+        while PalInkReading.lightness(of: mixed) > 0.6, level > 0.4 {
+            level -= 0.03
+            mixed = UIColor(hue: hue, saturation: richer, brightness: level, alpha: 1)
+        }
+        return mixed
+    }
+
+    /// A deeper shade of a paint color, for its shadow side.
+    private static func deeper(_ color: UIColor) -> UIColor {
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        guard color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else { return color }
+        return UIColor(hue: hue, saturation: min(saturation * 1.15 + 0.05, 1), brightness: brightness * 0.78, alpha: alpha)
+    }
+
 
     /// One sketch stroke's pen lines, in the drawing's own units.
     private static func sketchPaths(_ text: String) -> [[CGPoint]] {

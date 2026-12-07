@@ -1,3 +1,4 @@
+import PencilKit
 import SwiftData
 import SwiftUI
 
@@ -361,6 +362,84 @@ enum PalAppTools {
         guard let name = string(input["name"]), !name.isEmpty else { return .text("`name` can't be empty.", isError: true) }
         UserDefaults.standard.set(String(name.prefix(30)), forKey: StudyPalCharacter.nameKey)
         return .text("Your name is \(name.prefix(30)) now.")
+    }
+
+    // MARK: The board
+
+    /// Her Board notebook: the pages she explains things on in a lesson,
+    /// the way a tutor turns from the book to the board. Kept on this iPad
+    /// (and found by its title on another one).
+    private static let boardKey = "studyPal.boardNotebookID"
+    static let boardTitle = "Board"
+
+    /// A fresh page to explain on, shown on their screen: a new page titled
+    /// `title` at the end of her Board notebook (made the first time). Its
+    /// notebook, the page, and a few words saying which it is.
+    static func newBoardPage(title: String?) -> (notebook: UUID, page: UUID, description: String)? {
+        guard let context = PalLibrary.container?.mainContext else { return nil }
+        let notebook = boardNotebook(context)
+        let pages = notebook.sortedPages
+        let page: NotebookPage
+        if let last = pages.last, isBlank(last) {
+            // A board page she turned to and didn't write on.
+            page = last
+        } else {
+            page = notebook.addPage(after: pages.last, in: context)
+        }
+        if let title, !title.isEmpty { page.title = String(title.prefix(60)) }
+        Thumbnails.writeBlankNotebookThumbnail(id: page.id)
+        try? context.save()
+        notebook.currentPageID = page.id
+        PalNavigator.shared.show(notebook: notebook.id, page: page.id)
+        open(.notebook(notebook.id))
+        let number = (notebook.sortedPages.firstIndex { $0.id == page.id } ?? 0) + 1
+        let description = "page \(number) (“\(page.displayTitle(number: number))”) of “\(notebook.title)”"
+        PalRecentActions.shared.record("Opened a new page to explain on: \(description).")
+        return (notebook.id, page.id, description)
+    }
+
+    /// Shows a notebook's page on their screen. False if it's gone.
+    @discardableResult
+    static func showNotebookPage(notebook id: UUID, page: UUID) -> Bool {
+        guard let context = PalLibrary.container?.mainContext, let notebook = fetchNotebook(id, context),
+              notebook.sortedPages.contains(where: { $0.id == page }) else { return false }
+        notebook.currentPageID = page
+        PalNavigator.shared.show(notebook: notebook.id, page: page)
+        open(.notebook(notebook.id))
+        return true
+    }
+
+    /// Shows a PDF on their screen, at a page (from 0) if one's given.
+    static func showPDF(_ id: UUID, pageIndex: Int?) {
+        if let pageIndex { PalNavigator.shared.show(pdf: id, pageIndex: max(pageIndex, 0)) }
+        open(.pdf(id))
+    }
+
+    private static func boardNotebook(_ context: ModelContext) -> Notebook {
+        if let saved = UserDefaults.standard.string(forKey: boardKey).flatMap(UUID.init(uuidString:)),
+           let notebook = fetchNotebook(saved, context) {
+            return notebook
+        }
+        let title = boardTitle
+        var descriptor = FetchDescriptor<Notebook>(predicate: #Predicate { $0.title == title }, sortBy: [SortDescriptor(\.createdAt)])
+        descriptor.fetchLimit = 1
+        let notebook: Notebook
+        if let found = (try? context.fetch(descriptor))?.first {
+            notebook = found
+        } else {
+            notebook = Notebook()
+            notebook.title = boardTitle
+            context.insert(notebook)
+        }
+        UserDefaults.standard.set(notebook.id.uuidString, forKey: boardKey)
+        return notebook
+    }
+
+    private static func isBlank(_ page: NotebookPage) -> Bool {
+        guard (page.images ?? []).isEmpty, (page.textBoxes ?? []).isEmpty else { return false }
+        guard let data = page.drawingData, !data.isEmpty else { return true }
+        // A page that was opened and saved keeps an empty drawing.
+        return (try? PKDrawing(data: data))?.strokes.isEmpty ?? false
     }
 
     // MARK: Helpers

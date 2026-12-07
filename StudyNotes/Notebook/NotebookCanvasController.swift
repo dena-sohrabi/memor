@@ -1313,7 +1313,7 @@ extension NotebookCanvasController: PalPage {
             // A spot she picked can land on writing that's there: the
             // nearest clear one instead.
             let wanted = CGRect(origin: spot, size: area)
-            let clearance = PalClearance(strokes: canvasView.drawing.strokes, boxes: itemFrames, near: wanted.insetBy(dx: -height * 8, dy: -height * 8))
+            let clearance = PalClearance(strokes: palInk, boxes: itemFrames, near: wanted.insetBy(dx: -height * 8, dy: -height * 8))
             spot = onPaper(clearance.clearSpot(for: wanted, step: height * 0.5, rings: 10, margin: -2), inset: 12).origin
         }
         let writing = PalInk.handwriting(
@@ -1336,7 +1336,7 @@ extension NotebookCanvasController: PalPage {
             return ("`text` and `line` work on PDF pages. On a notebook page, give the area to mark (x, y, width and height).", true)
         }
         let style = PalInkReading.style(of: canvasView.drawing, fallbackHeight: 20 / max(canvasView.zoomScale, 0.05))
-        let strokes = PalInk.mark(mark, around: rect, to: to, color: color ?? PalColor.red, penWidth: max(style.penWidth, 2), seed: UInt64.random(in: 1...UInt64.max))
+        let strokes = PalInk.mark(mark, around: rect, to: to, color: PalInkReading.readable(color ?? PalColor.red), penWidth: max(style.penWidth, 2), seed: UInt64.random(in: 1...UInt64.max))
         guard !strokes.isEmpty else { return ("Couldn't draw that mark.", true) }
         PalInkEditing.add(strokes, to: canvasView, actionName: "Mark")
         return ("Marked it.", false)
@@ -1353,7 +1353,7 @@ extension NotebookCanvasController: PalPage {
             color: color ?? style.color,
             penWidth: penWidth ?? max(style.penWidth, 2, 1.8 / max(canvasView.zoomScale, 0.05)),
             seed: UInt64.random(in: 1...UInt64.max)
-        ).labelled(labels, style: style, color: color ?? style.color, readable: readableLetterHeight, clearOf: canvasView.drawing.strokes, boxes: itemFrames)
+        ).labelled(labels, style: style, color: color ?? style.color, readable: readableLetterHeight, clearOf: palInk, boxes: itemFrames)
         guard !sketch.strokes.isEmpty else {
             return ("There was nothing to draw. Give each stroke as pen commands (M 10 10 L 50 50) or as x y numbers.", true)
         }
@@ -1447,7 +1447,7 @@ extension NotebookCanvasController: PalPage {
             palPlaced = []
         }
         let visible = visibleArea
-        var taken = canvasView.drawing.strokes.map(\.renderBounds)
+        var taken = palInk.map(\.renderBounds)
         taken += itemFrames
         taken += palPlaced
         let preferred = place.preferredSpot(for: size, besideGap: 20)
@@ -1463,6 +1463,11 @@ extension NotebookCanvasController: PalPage {
         spot = onPaper(CGRect(origin: spot, size: size), inset: 12).origin
         palPlaced.append(CGRect(origin: spot, size: size))
         return spot
+    }
+
+    /// The ink on the page, with what she's still writing on it.
+    private var palInk: [PKStroke] {
+        canvasView.drawing.strokes + PalHand.shared.pendingStrokes(on: canvasView)
     }
 
     /// Where the page's typed notes and pictures are, in page points.
