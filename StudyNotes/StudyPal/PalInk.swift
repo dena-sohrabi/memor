@@ -145,6 +145,9 @@ nonisolated enum PalInk {
     private struct Placed {
         let glyph: Glyph
         let x: CGFloat
+        /// The run of words written the other way from its line that it's
+        /// part of (see `otherWayRuns`), or nil.
+        var run: Int? = nil
     }
 
     private struct TextLine {
@@ -160,13 +163,13 @@ nonisolated enum PalInk {
         /// It's written right to left (its first word on the right).
         var rightToLeft = false
 
-        mutating func add(_ glyph: Glyph) {
-            place(glyph, at: cursor)
+        mutating func add(_ glyph: Glyph, run: Int? = nil) {
+            place(glyph, at: cursor, run: run)
             cursor += glyph.advance
         }
 
-        mutating func place(_ glyph: Glyph, at x: CGFloat) {
-            letters.append(Placed(glyph: glyph, x: x))
+        mutating func place(_ glyph: Glyph, at x: CGFloat, run: Int? = nil) {
+            letters.append(Placed(glyph: glyph, x: x, run: run))
             if let box = glyph.ink?.shifted(by: x) {
                 ink = ink?.union(box) ?? box
             }
@@ -179,7 +182,38 @@ nonisolated enum PalInk {
             var line = TextLine()
             line.rightToLeft = true
             for placed in letters {
-                line.place(placed.glyph, at: cursor - placed.x - placed.glyph.advance)
+                line.place(placed.glyph, at: cursor - placed.x - placed.glyph.advance, run: placed.run)
+            }
+            line.cursor = cursor
+            return line
+        }
+
+        /// The line with each run of words written the other way from it
+        /// (an English phrase on a Persian line, a Persian one on an
+        /// English line) turned round within the room it takes, so the run
+        /// reads its own way: "ATP synthase" left to right on a Persian
+        /// line, not "synthase ATP". Each of its words is one piece, so the
+        /// letters inside stay as they are.
+        func withRunsTurned() -> TextLine {
+            var spans: [Int: (low: CGFloat, high: CGFloat)] = [:]
+            for placed in letters {
+                guard let run = placed.run else { continue }
+                let low = placed.x, high = placed.x + placed.glyph.advance
+                if let span = spans[run] {
+                    spans[run] = (min(span.low, low), max(span.high, high))
+                } else {
+                    spans[run] = (low, high)
+                }
+            }
+            guard !spans.isEmpty else { return self }
+            var line = TextLine()
+            line.rightToLeft = rightToLeft
+            for placed in letters {
+                var x = placed.x
+                if let run = placed.run, let span = spans[run] {
+                    x = span.low + span.high - placed.x - placed.glyph.advance
+                }
+                line.place(placed.glyph, at: x, run: placed.run)
             }
             line.cursor = cursor
             return line
@@ -205,8 +239,10 @@ nonisolated enum PalInk {
         for index in lines.indices {
             if lines[index].rightToLeft {
                 lines[index].offset = -(lines[index].ink?.minX ?? 0)
-            } else if let first = lines[index].letters.first, let ink = first.glyph.ink {
-                lines[index].offset = -ink.minX
+            } else if let first = lines[index].letters.min(by: { $0.x < $1.x }), let ink = first.glyph.ink {
+                // The leftmost letter: the first, unless the line starts
+                // with a turned run (`withRunsTurned`).
+                lines[index].offset = -(first.x + ink.minX)
             }
         }
         // The top is the first line's tallest letter (a capital's height when it's empty).
@@ -236,25 +272,34 @@ nonisolated enum PalInk {
     /// Splits the text into lines, wrapping between words (and inside a word
     /// only when it's too long for a line by itself). Widths are in
     /// capital-letter heights. A paragraph that starts in Persian is
-    /// written right to left.
+    /// written right to left; English words in it, and Persian words in an
+    /// English paragraph, still read their own way (`otherWayRuns`).
     private static func layout(_ text: String, maxWidth: CGFloat) -> [TextLine] {
         var lines: [TextLine] = []
         let space = wordSpace
         for paragraph in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             let rightToLeft = isRightToLeft(paragraph)
+            // The words written the other way, in runs; the words come in
+            // the same order `placeWord` gets them.
+            let runs = otherWayRuns(paragraph.split(whereSeparator: { endsWord($0) }).map(String.init), rightToLeft: rightToLeft)
+            var wordNumber = 0
             var line = TextLine()
             var wordText = ""
             var spaces: [Glyph] = []
             var startOfParagraph = true
 
             func finishLine() {
-                lines.append(rightToLeft ? line.mirrored() : line)
+                lines.append((rightToLeft ? line.mirrored() : line).withRunsTurned())
                 line = TextLine()
             }
 
             func placeWord() {
                 guard !wordText.isEmpty else { return }
-                let word = glyphs(forWord: wordText, rightToLeft: rightToLeft)
+                let run = wordNumber < runs.count ? runs[wordNumber] : nil
+                wordNumber += 1
+                var word = glyphs(forWord: wordText, rightToLeft: rightToLeft)
+                // A word in a run moves as one piece when the run is turned.
+                if run != nil, word.count > 1 { word = [joined(word)] }
                 wordText = ""
                 // Spaces at the start of a paragraph indent it; at a wrap they're dropped.
                 let keepSpaces = !line.letters.isEmpty || startOfParagraph
@@ -268,7 +313,7 @@ nonisolated enum PalInk {
                     if !line.letters.isEmpty && line.cursor + reach(of: [glyph]) > maxWidth {
                         finishLine()
                     }
-                    line.add(glyph)
+                    line.add(glyph, run: run)
                 }
                 spaces.removeAll(keepingCapacity: true)
                 startOfParagraph = false
@@ -278,7 +323,7 @@ nonisolated enum PalInk {
                 if character == "\t" {
                     placeWord()
                     spaces += Array(repeating: space, count: 4)
-                } else if character.isWhitespace && character != "\u{00A0}" {
+                } else if endsWord(character) {
                     placeWord()
                     spaces.append(space)
                 } else {
@@ -289,6 +334,47 @@ nonisolated enum PalInk {
             finishLine()
         }
         return lines
+    }
+
+    /// What ends a word in `layout`: a space or a tab, but not a no-break
+    /// space.
+    private static func endsWord(_ character: Character) -> Bool {
+        character == "\t" || (character.isWhitespace && character != "\u{00A0}")
+    }
+
+    /// For each word of a paragraph, the run it's part of when it's written
+    /// the other way from the paragraph (numbered from 1), or nil. Words
+    /// next to each other that go the other way make one run: "ATP
+    /// synthase" in a Persian paragraph, "فتوسنتز گیاهی" in an English one.
+    /// A word goes the way its first letter does; numbers and signs go with
+    /// the words on both sides of them when those agree ("E = mc²" in a
+    /// Persian sentence), and with the paragraph otherwise, as in the
+    /// Unicode bidirectional algorithm.
+    private static func otherWayRuns(_ words: [String], rightToLeft: Bool) -> [Int?] {
+        // Each word's own way (true: right to left), nil for numbers and signs.
+        let own: [Bool?] = words.map { word in
+            word.first { $0.isLetter || isArabicScript($0) }.map { isArabicScript($0) }
+        }
+        var runs: [Int?] = []
+        var count = 0
+        var inRun = false
+        for index in words.indices {
+            var way = own[index] ?? rightToLeft
+            if own[index] == nil {
+                let before = own[..<index].compactMap { $0 }.last ?? rightToLeft
+                let after = own[(index + 1)...].compactMap { $0 }.first ?? rightToLeft
+                way = before == after ? before : rightToLeft
+            }
+            if way != rightToLeft {
+                if !inRun { count += 1 }
+                inRun = true
+                runs.append(count)
+            } else {
+                inRun = false
+                runs.append(nil)
+            }
+        }
+        return runs
     }
 
     // MARK: Persian
@@ -1718,7 +1804,18 @@ nonisolated enum PalInk {
                 let radiusY = value()
                 let start = value()
                 let sweep = value()
-                current += ellipse(center: center, radii: CGSize(width: radiusX, height: radiusY), from: start, sweep: sweep, spacing: spacing)
+                let arc = ellipse(center: center, radii: CGSize(width: radiusX, height: radiusY), from: start, sweep: sweep, spacing: spacing)
+                if abs(sweep) >= 360 {
+                    // A whole ellipse is a shape of its own: no line to it
+                    // from where the pen was ("M cx cy A cx cy …" would draw
+                    // a radius). Part of one carries on from the pen, as
+                    // in a pie slice ("M cx cy L … A … Z").
+                    if current.count == 1 { current.removeAll() }
+                    lift()
+                    current = arc
+                } else {
+                    current += arc
+                }
             case "Z":
                 if let start = current.first, current.count > 1 { current.append(start) }
             case "|":

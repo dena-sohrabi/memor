@@ -339,6 +339,17 @@ final class PalBrain {
         let before = talk
         talk.userTurns += 1
         let parts = content(for: text, circle: circle, spoken: spoken, checkIn: checkIn, note: note)
+        if PalTrace.isOn {
+            let words = parts.compactMap { part -> String? in
+                if case .text(let text) = part { return text }
+                return nil
+            }
+            let pictures = parts.compactMap { part -> Data? in
+                if case .image(let data, _) = part { return data }
+                return nil
+            }
+            PalTrace.record(.sent(text: words.joined(separator: "\n\n"), images: pictures))
+        }
         let historyCount = history.count
         history.append(Self.userMessage(parts, for: mind))
         // Out loud (and at a check-in), she answers sooner and thinks a
@@ -662,6 +673,7 @@ final class PalBrain {
                     return
                 }
                 status = PalTools.status(for: call.name)
+                let began = Date.now
                 let outcome: PalTools.Outcome
                 if call.name == PalLesson.toolName,
                    let lesson = lessons[call.id] ?? (call.invalid == nil ? lesson(for: call.id) : nil) {
@@ -676,6 +688,7 @@ final class PalBrain {
                     outcome = await PalTools.run(name: call.name, arguments: call.arguments, context: context, waitsForWriting: false)
                 }
                 guard turnID == token else { return }
+                PalTrace.record(.tool(name: call.name, arguments: call.invalid ?? call.arguments, outcome: outcome, seconds: Date.now.timeIntervalSince(began)))
                 if outcome.changedPage { pageChanges += 1 }
                 outputs.append((call: call, outcome: outcome))
             }

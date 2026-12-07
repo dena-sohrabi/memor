@@ -88,6 +88,7 @@ nonisolated enum PalGlyphTracer {
         var skeleton = raster.ink
         thin(&skeleton, width: width, height: height)
         squareCorners(&skeleton, width: width, height: height)
+        keepDots(&skeleton, ink: raster.ink, width: width, height: height)
 
         // How thick the font's line is: twice how deep the middle of its
         // strokes lies in the ink.
@@ -283,6 +284,44 @@ nonisolated enum PalGlyphTracer {
                 for i in doomed { grid[i] = 0 }
                 if !doomed.isEmpty { changed = true }
             }
+        }
+    }
+
+    /// Puts back a pixel in the middle of any bit of ink that thinning wore
+    /// away entirely, so it's still written as a dot (`lines`). A round dot
+    /// (an i's, a full stop, the dots that tell ب ت ث پ ن apart) can thin
+    /// down to a 2×2 square, and thinning takes all four of those at once.
+    private static func keepDots(_ skeleton: inout [UInt8], ink: [UInt8], width: Int, height: Int) {
+        // The raster's outer edge is clear, so every inked pixel has all
+        // eight neighbours inside it.
+        let around = [-width - 1, -width, -width + 1, -1, 1, width - 1, width, width + 1]
+        var seen = [Bool](repeating: false, count: ink.count)
+        var stack: [Int] = []
+        var members: [Int] = []
+        for start in ink.indices where ink[start] == 1 && !seen[start] {
+            seen[start] = true
+            stack = [start]
+            members.removeAll(keepingCapacity: true)
+            var survives = false
+            while let pixel = stack.popLast() {
+                members.append(pixel)
+                if skeleton[pixel] == 1 { survives = true }
+                for step in around {
+                    let other = pixel + step
+                    if ink[other] == 1 && !seen[other] {
+                        seen[other] = true
+                        stack.append(other)
+                    }
+                }
+            }
+            guard !survives, !members.isEmpty else { continue }
+            let x = members.reduce(0) { $0 + $1 % width } / members.count
+            let y = members.reduce(0) { $0 + $1 / width } / members.count
+            let middle = members.min { a, b in
+                let (ax, ay, bx, by) = (a % width - x, a / width - y, b % width - x, b / width - y)
+                return ax * ax + ay * ay < bx * bx + by * by
+            }
+            if let middle { skeleton[middle] = 1 }
         }
     }
 

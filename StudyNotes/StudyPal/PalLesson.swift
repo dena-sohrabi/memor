@@ -227,6 +227,7 @@ final class PalLesson {
             voice.show(line)
             speaking = Task { [weak self] in await self?.voice.say(line) ?? false }
         }
+        if step.tool == nil { PalTrace.record(.step(number: number, say: line, tool: nil, arguments: nil)) }
         if step.tool != nil {
             // Her hand takes about as long as the line (at a relaxed pace
             // of a little over two words a second).
@@ -252,6 +253,7 @@ final class PalLesson {
             return
         }
         if tool == Self.turnTool {
+            PalTrace.record(.step(number: number, say: step.say, tool: tool, arguments: nil))
             await turn(step.input, number: number)
             return
         }
@@ -305,6 +307,7 @@ final class PalLesson {
             results[number] = "Didn't work: its input couldn't be read."
             return
         }
+        PalTrace.record(.step(number: number, say: step.say, tool: tool, arguments: arguments))
 
         if Self.slowTools.contains(tool) {
             // Made in the background (started when the step came in): it
@@ -324,6 +327,7 @@ final class PalLesson {
     /// Keeps what a step did, and where it went, for the steps after it.
     /// `continuesDrawing`: a part of the last drawing.
     private func record(_ outcome: PalTools.Outcome, tool: String, number: Int, input: [String: Any], key: String, continuesDrawing: Bool) {
+        PalTrace.record(.stepDone(number: number, tool: tool, outcome: outcome))
         let text = outcome.output as? String ?? ""
         results[number] = outcome.isError ? "Didn't work: \(text)" : "\(tool): \(text)"
         guard !outcome.isError else { return }

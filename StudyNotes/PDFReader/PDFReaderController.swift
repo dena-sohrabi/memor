@@ -42,7 +42,7 @@ final class PDFReaderController: UIViewController {
     private let askLasso = AskLassoView()
     /// Where things the study pal added beside the same circled area went,
     /// so the next one goes somewhere else.
-    private var palPlaced: [CGRect] = []
+    private var palPlaced: [(pageIndex: Int, frame: CGRect)] = []
     private var palPlacedNear: CGRect?
     /// The handwritten words she was last shown on each page, so she can
     /// erase or move them.
@@ -943,12 +943,16 @@ extension PDFReaderController: PalPage {
         for line in textLineItems(on: index) {
             let text = searchable(line.text)
             // Some PDFs keep Persian lines back to front.
-            guard let found = text.range(of: wanted, options: options) ?? text.range(of: String(wanted.reversed()), options: options) else { continue }
+            let forward = text.range(of: wanted, options: options)
+            guard let found = forward ?? text.range(of: String(wanted.reversed()), options: options) else { continue }
             let total = CGFloat(max(text.count, 1))
             let start = CGFloat(text.distance(from: text.startIndex, to: found.lowerBound)) / total
             let end = CGFloat(text.distance(from: text.startIndex, to: found.upperBound)) / total
             let rect = line.rect
-            let minX = PalInk.isRightToLeft(line.text) ? rect.maxX - end * rect.width : rect.minX + start * rect.width
+            // A Persian line kept in reading order starts on the right; one
+            // kept back to front is in the order it's shown, from the left.
+            let fromRight = PalInk.isRightToLeft(line.text) && forward != nil
+            let minX = fromRight ? rect.maxX - end * rect.width : rect.minX + start * rect.width
             return ([CGRect(x: minX, y: rect.minY, width: max((end - start) * rect.width, 4), height: rect.height)], false)
         }
         return nil
@@ -1224,11 +1228,12 @@ extension PDFReaderController: PalPage {
         let page = CGRect(origin: .zero, size: pageSize(index))
         var taken = printAndItems(on: index)
         taken += palInk(on: index).map(\.renderBounds)
-        taken += palPlaced
+        // Only what went on this page: a spot taken on one page is free on the others.
+        taken += palPlaced.filter { $0.pageIndex == index }.map { $0.frame }
         let preferred = place.preferredSpot(for: size, besideGap: 12) ?? CGPoint(x: 40, y: 60)
         let spot = PalSpot.find(for: size, preferred: preferred, visible: page, taken: taken, below: page.maxY - size.height - 8)
         let kept = clamped(spot, size: size, on: index)
-        palPlaced.append(CGRect(origin: kept, size: size))
+        palPlaced.append((pageIndex: index, frame: CGRect(origin: kept, size: size)))
         return kept
     }
 
