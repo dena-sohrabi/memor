@@ -810,10 +810,11 @@ enum PalTools {
         guard let page = document.page(at: pageIndex) else {
             return .failure(Problem(message: "That PDF has only \(document.pageCount) pages."))
         }
-        let box = page.bounds(for: .cropBox)
-        let clip = area.intersection(CGRect(origin: .zero, size: box.size))
+        // The page as it's shown: drawing it turns it, when the PDF turns it.
+        let shown = page.shownSize
+        let clip = area.intersection(CGRect(origin: .zero, size: shown))
         guard !clip.isNull, clip.width >= 4, clip.height >= 4 else {
-            return .failure(Problem(message: "That area isn't on the page: page \(pageIndex + 1) is \(Int(box.width)) × \(Int(box.height)) points."))
+            return .failure(Problem(message: "That area isn't on the page: page \(pageIndex + 1) is \(Int(shown.width)) × \(Int(shown.height)) points."))
         }
         let scale = min(4, CGFloat(ImageImport.maxPixelSize) / max(clip.width, clip.height))
         let pixelWidth = max(Int((clip.width * scale).rounded()), 1)
@@ -827,7 +828,7 @@ enum PalTools {
         // PDF space has y growing up, from the bottom of the page.
         context.interpolationQuality = .high
         context.scaleBy(x: scale, y: scale)
-        context.translateBy(x: -clip.minX, y: -(box.height - clip.maxY))
+        context.translateBy(x: -clip.minX, y: -(shown.height - clip.maxY))
         page.draw(with: .cropBox, to: context)
         // PNG, so text keeps crisp edges.
         guard let image = context.makeImage(), let prepared = ImageImport.encode(image, hasAlpha: false, lossless: true) else {
@@ -958,6 +959,9 @@ enum PalTools {
         let circle = context.circle?.pageID == page.palPageID ? context.circle : nil
         var pageIndex = number(input["pdf_page"]).map { Int($0) - 1 }
         if pageIndex == nil { pageIndex = circle?.pageIndex }
+        // Pinned to the page in view now, so a call doesn't drift onto the
+        // next page if the PDF scrolls while she works.
+        if pageIndex == nil, page.palKind == .pdf { pageIndex = page.palPageInView }
         let isSamePage = page.palKind == .notebook || circle?.pageIndex == pageIndex
         var place = PalPlace(pageIndex: page.palKind == .pdf ? pageIndex : nil, near: isSamePage ? circle?.rect : nil)
         if let beside = context.beside {

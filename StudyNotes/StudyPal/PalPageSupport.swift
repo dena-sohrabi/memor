@@ -1,4 +1,5 @@
 import PencilKit
+import Synchronization
 import UIKit
 
 /// Ink the study pal adds to a page: her handwriting and her marks. Undo
@@ -9,6 +10,7 @@ enum PalInkEditing {
     /// Her hand writes it out on the page (`PalHand`), and then it's added.
     static func add(_ strokes: [PKStroke], to canvas: PKCanvasView, actionName: String) {
         guard !strokes.isEmpty else { return }
+        PalInkReading.noteHers(strokes)
         PalHand.shared.write(strokes, on: canvas) {
             commit(strokes, to: canvas, actionName: actionName)
         }
@@ -192,6 +194,18 @@ final class PalHandwriting {
 
 /// What the study pal works out from the ink on a page.
 enum PalInkReading {
+    /// The creation dates of the ink she's put on pages since the app
+    /// opened, so how the student writes is read from their ink alone, not
+    /// her red marks and bigger writing. Only for this run: her strokes
+    /// carry no mark of their own that's saved with the page.
+    private static let hers = Mutex<Set<Date>>([])
+
+    /// Remembers ink as hers (`PalInkEditing.add`).
+    static func noteHers(_ strokes: [PKStroke]) {
+        let dates = strokes.map { $0.path.creationDate }
+        hers.withLock { $0.formUnion(dates) }
+    }
+
     /// How the student writes: so her handwriting comes out the same size
     /// and color, with a pen as thick.
     struct Style {
@@ -283,8 +297,11 @@ enum PalInkReading {
     }
 
     /// The size, color and pen of the student's handwriting, from their
-    /// recent strokes. `fallbackHeight` when there's no handwriting yet.
+    /// recent strokes (not hers). `fallbackHeight` when there's no
+    /// handwriting yet.
     static func style(of drawing: PKDrawing, fallbackHeight: CGFloat) -> Style {
+        let mine = hers.withLock { $0 }
+        let drawing = mine.isEmpty ? drawing : PKDrawing(strokes: drawing.strokes.filter { !mine.contains($0.path.creationDate) })
         let recent = drawing.strokes.suffix(200).filter { $0.ink.inkType != .marker }
         var colors: [String: (color: UIColor, count: Int)] = [:]
         var widths: [CGFloat] = []
@@ -549,6 +566,36 @@ struct PalClearance {
             if let clear { return clear.rect }
         }
         return best.rect
+    }
+
+    /// `rect` moved only across, within `span` (x), to the nearest place
+    /// nothing covers, in steps of `step`; on a tie, the left one first
+    /// when `leftFirst` (Persian goes on to the left). `rect` itself if
+    /// it's clear; nil when no place along the span is. `margin` is room
+    /// kept around it.
+    func clearAcross(_ rect: CGRect, within span: ClosedRange<CGFloat>, step: CGFloat, margin: CGFloat = 0, leftFirst: Bool = false) -> CGRect? {
+        let row = CGRect(x: span.lowerBound - margin, y: rect.minY - margin,
+                         width: span.upperBound - span.lowerBound + margin * 2, height: rect.height + margin * 2)
+        let nearPoints = points.filter { row.contains($0) }
+        let nearBoxes = boxes.filter { $0.intersects(row) }
+        func isClear(_ candidate: CGRect) -> Bool {
+            let room = candidate.insetBy(dx: -margin, dy: -margin)
+            return !nearPoints.contains { room.contains($0) } && !nearBoxes.contains { $0.intersects(room) }
+        }
+        if isClear(rect) { return rect }
+        let lowest = span.lowerBound, highest = span.upperBound - rect.width
+        guard step > 0, step.isFinite, highest >= lowest else { return nil }
+        var distance = step
+        while rect.minX - distance >= lowest - 0.5 || rect.minX + distance <= highest + 0.5 {
+            for dx in leftFirst ? [-distance, distance] : [distance, -distance] {
+                let x = rect.minX + dx
+                guard x >= lowest - 0.5, x <= highest + 0.5 else { continue }
+                let candidate = rect.offsetBy(dx: dx, dy: 0)
+                if isClear(candidate) { return candidate }
+            }
+            distance += step
+        }
+        return nil
     }
 }
 

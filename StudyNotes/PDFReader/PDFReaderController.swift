@@ -268,9 +268,7 @@ final class PDFReaderController: UIViewController {
             area = view.convert(rect, to: overlay)
         } else {
             // From PDF space (y grows up) to page points from the top-left.
-            let box = page.bounds(for: .cropBox)
-            let pdfRect = pdfView.convert(view.convert(rect, to: pdfView), to: page)
-            area = CGRect(x: pdfRect.minX - box.minX, y: box.maxY - pdfRect.maxY, width: pdfRect.width, height: pdfRect.height)
+            area = pdfView.convert(view.convert(rect, to: pdfView), to: page).applying(page.shownTransform)
         }
         Pal.shared.circled(PalCircle(pageID: palPageID, pageIndex: pageIndex, rect: area, image: jpeg))
     }
@@ -726,8 +724,20 @@ extension PDFReaderController: PalPage {
         min(max(index ?? editor.currentPageIndex, 0), max(document.pageCount - 1, 0))
     }
 
+    /// A page's size as it's shown (turned, when the PDF turns it).
     private func pageSize(_ index: Int) -> CGSize {
-        document.page(at: index)?.bounds(for: .cropBox).size ?? .zero
+        document.page(at: index)?.shownSize ?? .zero
+    }
+
+    /// The part of a page on screen, in page points, or nil when too little
+    /// of it is.
+    private func visibleArea(on index: Int) -> CGRect? {
+        guard view.window != nil, let page = document.page(at: index) else { return nil }
+        let shown = pdfView.bounds.inset(by: pdfView.safeAreaInsets)
+        guard shown.width > 0, shown.height > 0 else { return nil }
+        let rect = pdfView.convert(shown, to: page).applying(page.shownTransform)
+        let visible = rect.intersection(CGRect(origin: .zero, size: page.shownSize))
+        return visible.isNull || visible.width < 40 || visible.height < 40 ? nil : visible
     }
 
     /// A page's ink, with what she's still writing on it.
@@ -805,9 +815,7 @@ extension PDFReaderController: PalPage {
         guard let page = document.page(at: index) else { return "There's no page \(index + 1)." }
         if let area {
             // From page points (top-left) to PDF space (y grows up).
-            let box = page.bounds(for: .cropBox)
-            let rect = CGRect(x: box.minX + area.minX, y: box.maxY - area.maxY, width: area.width, height: area.height)
-            pdfView.go(to: rect, on: page)
+            pdfView.go(to: area.applying(page.shownTransform.inverted()), on: page)
         } else {
             goToPage(index)
         }
@@ -835,8 +843,9 @@ extension PDFReaderController: PalPage {
     /// `labels`.
     private func render(page index: Int, area: CGRect?, labels: [PalInkGroup] = []) -> (image: Data, size: CGSize)? {
         guard let page = document.page(at: index) else { return nil }
-        let box = page.bounds(for: .cropBox)
-        let area = area ?? CGRect(origin: .zero, size: box.size)
+        // The page as it's shown: drawing it turns it, when the PDF turns it.
+        let box = page.shownSize
+        let area = area ?? CGRect(origin: .zero, size: box)
         guard area.width > 0, area.height > 0 else { return nil }
         let scale = min(PalRender.maxPixels / max(area.width, area.height), 6)
         let size = CGSize(width: (area.width * scale).rounded(), height: (area.height * scale).rounded())
@@ -899,10 +908,9 @@ extension PDFReaderController: PalPage {
     }
 
     /// A rect in PDF coordinates (y up, from the crop box's corner) as page
-    /// points from the page's top-left, y down.
+    /// points from the top-left of the page as it's shown (turned), y down.
     private func pageRect(_ rect: CGRect, on page: PDFPage) -> CGRect {
-        let box = page.bounds(for: .cropBox)
-        return CGRect(x: rect.minX - box.minX, y: box.maxY - rect.maxY, width: rect.width, height: rect.height)
+        rect.applying(page.shownTransform)
     }
 
     /// How big the book's own letters are on a page, as a capital-letter
@@ -970,16 +978,78 @@ extension PDFReaderController: PalPage {
         let baseline: CGFloat
     }
 
-    /// The print of one line of text in `area` (page points), or nil when
-    /// there's none. Bits of a neighbouring line that reach into the area
-    /// (the tails of the line above, the tops of the one below) are left
-    /// out: only the inked rows joined to the busiest one count.
-    private func printedInk(in area: CGRect, on index: Int) -> Print? {
+    /// An area of a page drawn in grey, to read the print in any part of it
+    /// without drawing the page again for each part.
+    private struct PrintRaster {
+        /// What's drawn, in page points.
+        let area: CGRect
+        /// Pixels per page point.
+        let scale: CGFloat
+        let width: Int
+        let height: Int
+        /// Bytes from one row of pixels to the next.
+        let stride: Int
+        let pixels: [UInt8]
+
+        /// The print of one line of text in `part` (page points), or nil
+        /// when there's none. Bits of a neighbouring line that reach into it
+        /// (the tails of the line above, the tops of the one below) are left
+        /// out: only the inked rows joined to the busiest one count.
+        func print(in part: CGRect) -> Print? {
+            let part = part.intersection(area)
+            guard !part.isNull, part.width >= 0.5, part.height >= 0.5 else { return nil }
+            let firstColumn = max(Int(((part.minX - area.minX) * scale).rounded(.down)), 0)
+            let lastColumn = min(Int(((part.maxX - area.minX) * scale).rounded(.up)), width) - 1
+            let firstRow = max(Int(((part.minY - area.minY) * scale).rounded(.down)), 0)
+            let lastRow = min(Int(((part.maxY - area.minY) * scale).rounded(.up)), height) - 1
+            guard lastColumn >= firstColumn, lastRow >= firstRow else { return nil }
+            let dark: UInt8 = 150
+            // Dark pixels in each row of the part, from its top.
+            var rows = [Int](repeating: 0, count: lastRow - firstRow + 1)
+            for row in rows.indices {
+                let start = (firstRow + row) * stride
+                var count = 0
+                for column in firstColumn...lastColumn where pixels[start + column] < dark { count += 1 }
+                rows[row] = count
+            }
+            guard let busiest = rows.indices.max(by: { rows[$0] < rows[$1] }), rows[busiest] > 0 else { return nil }
+            var top = busiest, bottom = busiest
+            while top > 0, rows[top - 1] > 0 { top -= 1 }
+            while bottom < rows.count - 1, rows[bottom + 1] > 0 { bottom += 1 }
+            var left = Int.max, right = -1
+            for row in top...bottom {
+                let start = (firstRow + row) * stride
+                for column in firstColumn...lastColumn where pixels[start + column] < dark {
+                    left = min(left, column)
+                    right = max(right, column)
+                }
+            }
+            guard right >= left else { return nil }
+            // The letters' bodies are the busiest rows: the tops and bottoms of
+            // a, e, o and s, and the line Persian letters join on.
+            let busy = Double(rows[busiest]) * 0.5
+            let bodyRows = (top...bottom).filter { Double(rows[$0]) >= busy }
+            let firstBody = bodyRows.first ?? top, lastBody = bodyRows.last ?? bottom
+            func y(_ row: Int) -> CGFloat { area.minY + CGFloat(firstRow + row) / scale }
+            func x(_ column: Int) -> CGFloat { area.minX + CGFloat(column) / scale }
+            let ink = CGRect(x: x(left), y: y(top), width: CGFloat(right - left + 1) / scale, height: CGFloat(bottom - top + 1) / scale)
+            let baseline = y(lastBody + 1)
+            // Persian's busiest rows are only the joining line: its bodies
+            // reach at least half way up.
+            let bodyTop = min(y(firstBody), baseline - (baseline - ink.minY) * 0.45)
+            return Print(box: ink, bodyTop: bodyTop, baseline: baseline)
+        }
+    }
+
+    /// An area of a page (page points) drawn to read its print, sharp
+    /// enough to tell letters' bodies from their tails.
+    private func printRaster(of area: CGRect, on index: Int) -> PrintRaster? {
         guard let page = document.page(at: index) else { return nil }
-        let box = page.bounds(for: .cropBox)
-        let area = area.intersection(CGRect(origin: .zero, size: box.size))
+        // The page as it's shown: drawing it turns it, when the PDF turns it.
+        let shown = page.shownSize
+        let area = area.intersection(CGRect(origin: .zero, size: shown))
         guard !area.isNull, area.width >= 0.5, area.height >= 0.5 else { return nil }
-        let scale = min(8, 2400 / area.width, 1600 / area.height)
+        let scale = min(8, 2400 / area.width, (8_000_000 / (area.width * area.height)).squareRoot())
         let width = max(Int((area.width * scale).rounded(.up)), 1)
         let height = max(Int((area.height * scale).rounded(.up)), 1)
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -989,56 +1059,37 @@ extension PDFReaderController: PalPage {
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         // PDF space has y growing up; the bitmap's first row is the area's top.
         context.scaleBy(x: scale, y: scale)
-        context.translateBy(x: -area.minX, y: -(box.height - area.maxY))
+        context.translateBy(x: -area.minX, y: -(shown.height - area.maxY))
         page.draw(with: .cropBox, to: context)
-
         let stride = context.bytesPerRow
-        let pixels = data.bindMemory(to: UInt8.self, capacity: stride * height)
-        let dark: UInt8 = 150
-        var rows = [Int](repeating: 0, count: height)
-        for row in 0..<height {
-            let start = row * stride
-            var count = 0
-            for column in 0..<width where pixels[start + column] < dark { count += 1 }
-            rows[row] = count
-        }
-        guard let busiest = rows.indices.max(by: { rows[$0] < rows[$1] }), rows[busiest] > 0 else { return nil }
-        var top = busiest, bottom = busiest
-        while top > 0, rows[top - 1] > 0 { top -= 1 }
-        while bottom < height - 1, rows[bottom + 1] > 0 { bottom += 1 }
-        var left = width, right = -1
-        for row in top...bottom {
-            let start = row * stride
-            for column in 0..<width where pixels[start + column] < dark {
-                left = min(left, column)
-                right = max(right, column)
-            }
-        }
-        guard right >= left else { return nil }
-        // The letters' bodies are the busiest rows: the tops and bottoms of
-        // a, e, o and s, and the line Persian letters join on.
-        let busy = Double(rows[busiest]) * 0.5
-        let bodyRows = (top...bottom).filter { Double(rows[$0]) >= busy }
-        let firstBody = bodyRows.first ?? top, lastBody = bodyRows.last ?? bottom
-        func y(_ row: Int) -> CGFloat { area.minY + CGFloat(row) / scale }
-        func x(_ column: Int) -> CGFloat { area.minX + CGFloat(column) / scale }
-        let ink = CGRect(x: x(left), y: y(top), width: CGFloat(right - left + 1) / scale, height: CGFloat(bottom - top + 1) / scale)
-        let baseline = y(lastBody + 1)
-        // Persian's busiest rows are only the joining line: its bodies
-        // reach at least half way up.
-        let bodyTop = min(y(firstBody), baseline - (baseline - ink.minY) * 0.45)
-        return Print(box: ink, bodyTop: bodyTop, baseline: baseline)
+        let pixels = Array(UnsafeBufferPointer(start: data.bindMemory(to: UInt8.self, capacity: stride * height), count: stride * height))
+        return PrintRaster(area: area, scale: scale, width: width, height: height, stride: stride, pixels: pixels)
+    }
+
+    /// The print of one line of text in `area` (page points), or nil when
+    /// there's none.
+    private func printedInk(in area: CGRect, on index: Int) -> Print? {
+        printRaster(of: area, on: index)?.print(in: area)
     }
 
     /// A piece of the PDF's text fitted to its print: its ink, and where
     /// its letters sit. Left as it is when there's no print in it (or only
     /// a dash or dot, too thin to go by).
-    private func fitted(_ rect: CGRect, on index: Int) -> (rect: CGRect, baseline: CGFloat?) {
-        guard let print = printedInk(in: rect.insetBy(dx: -0.5, dy: 0), on: index) else { return (rect, nil) }
+    private func fitted(_ rect: CGRect, print raster: PrintRaster?) -> (rect: CGRect, baseline: CGFloat?) {
+        guard let print = raster?.print(in: rect.insetBy(dx: -0.5, dy: 0)) else { return (rect, nil) }
         guard print.box.height >= rect.height * 0.3 else {
             return (CGRect(x: print.box.minX, y: rect.minY, width: print.box.width, height: rect.height), nil)
         }
         return (print.box, print.baseline)
+    }
+
+    /// Pieces of the PDF's text fitted to their print, the page drawn once
+    /// for all of them.
+    private func fitted(_ rects: [CGRect], on index: Int) -> [(rect: CGRect, baseline: CGFloat?)] {
+        var around = CGRect.null
+        for rect in rects { around = around.union(rect.insetBy(dx: -0.5, dy: 0)) }
+        let raster = around.isNull ? nil : printRaster(of: around, on: index)
+        return rects.map { fitted($0, print: raster) }
     }
 
     /// Text made easy to match: letters in their plain forms (not the
@@ -1155,8 +1206,25 @@ extension PDFReaderController: PalPage {
             x = PalInk.isRightToLeft(text) ? span.upperBound - size.width : span.lowerBound
         }
         x = min(max(x, span.lowerBound), span.upperBound - size.width)
-        let origin = CGPoint(x: x, y: top + (room - size.height) / 2)
-        return (Tucked(origin: origin, letterHeight: fitted, note: placeName), nil)
+        let wantedFrame = CGRect(x: x, y: top + (room - size.height) / 2, width: size.width, height: size.height)
+        // Not over what's already written in the gap (their notes, or hers):
+        // along it to the nearest clear stretch.
+        var gap = wantedFrame
+        gap.origin.x = span.lowerBound
+        gap.size.width = width
+        // Long flat lines (underlines, crossings out, her marks) don't
+        // count: writing between the lines goes over those, as on paper.
+        let written = palInk(on: index).filter { stroke in
+            let bounds = stroke.renderBounds
+            return !(bounds.height <= max(4, fitted * 0.6) && bounds.width >= bounds.height * 6)
+        }
+        let clearance = PalClearance(strokes: written, boxes: itemFrames(on: index), near: gap.insetBy(dx: -4, dy: -4))
+        guard let frame = clearance.clearAcross(wantedFrame, within: span, step: max(fitted * 0.5, 2), margin: 2,
+                                                leftFirst: PalInk.isRightToLeft(text)) else {
+            return (nil, "There's already writing \(placeName), with no room left there for this. Write it in another gap, or in the margin with x and y.")
+        }
+        let note = frame.minX == wantedFrame.minX ? placeName : placeName + " (moved along, clear of what's already written there)"
+        return (Tucked(origin: frame.origin, letterHeight: fitted, note: note), nil)
     }
 
     private func anchorIsAbove(_ anchor: PalWriteAnchor) -> Bool {
@@ -1216,9 +1284,9 @@ extension PDFReaderController: PalPage {
 
     /// Where to put something new on a page, as its top-left corner: as
     /// close as it can to just right of what was circled (or the top of
-    /// the page), covering none of the PDF's text, the ink, the notes or
-    /// the pictures. In a lesson, after the first thing, on the next line
-    /// under the last one (`PalPlace.under`).
+    /// the part of the page on screen), covering none of the PDF's text,
+    /// the ink, the notes or the pictures. In a lesson, after the first
+    /// thing, on the next line under the last one (`PalPlace.under`).
     private func freeSpot(for size: CGSize, on index: Int, in place: PalPlace) -> CGPoint {
         let near = place.near
         if near != palPlacedNear {
@@ -1230,8 +1298,15 @@ extension PDFReaderController: PalPage {
         taken += palInk(on: index).map(\.renderBounds)
         // Only what went on this page: a spot taken on one page is free on the others.
         taken += palPlaced.filter { $0.pageIndex == index }.map { $0.frame }
-        let preferred = place.preferredSpot(for: size, besideGap: 12) ?? CGPoint(x: 40, y: 60)
-        let spot = PalSpot.find(for: size, preferred: preferred, visible: page, taken: taken, below: page.maxY - size.height - 8)
+        // Where they're looking (zoomed in, maybe, or near the page's
+        // bottom), not the page's top, which can be off screen. A lesson
+        // goes on down the page, and the view follows it.
+        let visible = visibleArea(on: index)
+        let preferred = place.preferredSpot(for: size, besideGap: 12)
+            ?? visible.map { CGPoint(x: max($0.minX + 24, 40), y: max($0.minY + 24, 60)) }
+            ?? CGPoint(x: 40, y: 60)
+        let spot = PalSpot.find(for: size, preferred: preferred, visible: visible ?? page, taken: taken, below: page.maxY - size.height - 8,
+                                prefersScreen: place.under == nil, allowed: { page.contains($0) })
         let kept = clamped(spot, size: size, on: index)
         palPlaced.append((pageIndex: index, frame: CGRect(origin: kept, size: size)))
         return kept
@@ -1239,11 +1314,14 @@ extension PDFReaderController: PalPage {
 
     /// Where a page's print, typed notes and pictures are, in page points.
     private func printAndItems(on index: Int) -> [CGRect] {
-        var frames = textLines(on: index)
-        frames += (item.textBoxes ?? []).filter { !$0.isDeleted && $0.pageIndex == index }
+        textLines(on: index) + itemFrames(on: index)
+    }
+
+    /// Where a page's typed notes and pictures are, in page points.
+    private func itemFrames(on index: Int) -> [CGRect] {
+        let notes = (item.textBoxes ?? []).filter { !$0.isDeleted && $0.pageIndex == index }
             .map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: textBoxes.height(of: $0.id)) }
-        frames += images.frames(on: index)
-        return frames
+        return notes + images.frames(on: index)
     }
 
     /// How tall writing has to be, in page points, to read easily on
@@ -1258,8 +1336,7 @@ extension PDFReaderController: PalPage {
               let scroller = pdfView.firstSubview(ofType: UIScrollView.self),
               !scroller.isTracking, !scroller.isDragging, !scroller.isDecelerating, !scroller.isZooming else { return }
         // From page points (top-left) to PDF space (y grows up), then to the scroller.
-        let box = page.bounds(for: .cropBox)
-        let rect = CGRect(x: box.minX + area.minX, y: box.maxY - area.maxY, width: area.width, height: area.height)
+        let rect = area.applying(page.shownTransform.inverted())
         let target = pdfView.convert(pdfView.convert(rect, from: page), to: scroller)
         let safe = scroller.safeAreaInsets
         let comfortable = scroller.bounds.inset(by: UIEdgeInsets(top: safe.top + 70, left: safe.left + 30, bottom: safe.bottom + 130, right: safe.right + 30))
@@ -1380,14 +1457,14 @@ extension PDFReaderController: PalPage {
             guard let found = findTextByLine(words, on: index) else {
                 return ("Couldn't find “\(words)” in the text of page \(index + 1). Give a word or a few exactly as the page has them, or a text_lines id as `line`.", true)
             }
-            pieces = found.lines.map { fitted($0, on: index) }
+            pieces = fitted(found.lines, on: index)
             rightToLeft = PalInk.isRightToLeft(words)
             what = (found.exact ? "" : "about where it says ") + "“\(words)”"
         case .line(let id)?:
             guard let line = lines.first(where: { $0.id.caseInsensitiveCompare(id.trimmingCharacters(in: .whitespaces)) == .orderedSame }) else {
                 return ("There's no text line \(id) on page \(index + 1). get_page_items lists its lines as text_lines (t1, t2…).", true)
             }
-            pieces = [fitted(line.rect, on: index)]
+            pieces = fitted([line.rect], on: index)
             rightToLeft = PalInk.isRightToLeft(line.text)
             what = "line \(line.id)"
         case nil:
@@ -1407,10 +1484,10 @@ extension PDFReaderController: PalPage {
                 return sum + (shared.isNull ? 0 : shared.width * shared.height)
             }
             if covered < rect.width * rect.height * 0.35 { inside = [] }
-            for line in inside {
+            pieces = fitted(inside.map { line in
                 let left = max(line.rect.minX, rect.minX), right = min(line.rect.maxX, rect.maxX)
-                pieces.append(fitted(CGRect(x: left, y: line.rect.minY, width: right - left, height: line.rect.height), on: index))
-            }
+                return CGRect(x: left, y: line.rect.minY, width: right - left, height: line.rect.height)
+            }, on: index)
             if !inside.isEmpty {
                 rightToLeft = inside.contains { PalInk.isRightToLeft($0.text) }
                 what = inside.count == 1 ? "line \(inside[0].id)" : "lines \(inside.first!.id)–\(inside.last!.id)"

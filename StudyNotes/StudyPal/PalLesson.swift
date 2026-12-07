@@ -103,6 +103,9 @@ final class PalLesson {
     /// On a fresh board, a line across the top of the view: the first thing
     /// goes under it, top left, like on a clean board.
     private var boardTop: (frame: CGRect, page: String)?
+    /// On each PDF (by its `palStableID`), the page of it the lesson works
+    /// on (from 0): steps that don't say stay on it when the PDF scrolls.
+    private var pdfPages: [UUID: Int] = [:]
 
     init(context: PalTools.Context, voice: Voice) {
         self.context = context
@@ -261,6 +264,7 @@ final class PalLesson {
         var context = self.context
         pinPage(tool, &input)
         let page = Self.page(for: tool, input: input)
+        if let page { pinPDFPage(tool, on: page, &input) }
         let key = page.map { Self.key($0, pdfPage: input["pdf_page"]) } ?? ""
         // On a fresh board, from its top.
         let fromTop = lastBlock?.page != key && boardTop?.page == key
@@ -402,10 +406,12 @@ final class PalLesson {
                 results[number] = "turn_to: Still on the book (the lesson hadn't left it)."
                 return
             }
+            // On a PDF, the page the lesson was working on.
+            let pdfPage = pdfPages[book.stableID] ?? book.circle?.pageIndex ?? book.pageInView
             if book.kind == .notebook {
                 PalAppTools.showNotebookPage(notebook: book.itemID, page: book.stableID)
             } else {
-                PalAppTools.showPDF(book.itemID, pageIndex: book.circle?.pageIndex ?? book.pageInView)
+                PalAppTools.showPDF(book.itemID, pageIndex: pdfPage)
             }
             guard let page = await Self.opened(book.stableID) else {
                 results[number] = "Didn't work: the book didn't open again, so the steps after it went where they were."
@@ -418,9 +424,9 @@ final class PalLesson {
             }
             // Back where they were: what they circled, or what she last
             // put there.
-            let key = Self.key(page, pdfPage: nil)
+            let key = Self.key(page, pdfPage: book.kind == .pdf ? pdfPage.map { $0 + 1 } : nil)
             if let area = book.circle?.rect ?? (lastBlock?.page == key ? lastBlock?.frame : nil) {
-                page.palFollow(area, pageIndex: book.circle?.pageIndex ?? book.pageInView)
+                page.palFollow(area, pageIndex: book.circle?.pageIndex ?? pdfPage)
             }
             results[number] = "turn_to: Back on the book: “\(page.palItemTitle)”, \(page.palWhere), \(workspace.shortID(of: page))."
         }
@@ -438,6 +444,24 @@ final class PalLesson {
         if tool == "clip_from_pdf", turnedTo.palKind != .notebook { return }
         let name = PalWorkspace.shared.shortID(of: turnedTo)
         if name != "?" { input["page"] = name }
+    }
+
+    /// On a PDF, keeps a step on the lesson's page of it: the one the step
+    /// names (from then on), else the one the lesson's been on, else what
+    /// they circled or the page in view. Without it, a step that doesn't
+    /// say goes on whichever page has scrolled into view, with what came
+    /// before (to go under) on another page. A clip's `pdf_page` is the
+    /// page it's copied from, so it's left alone.
+    private func pinPDFPage(_ tool: String, on page: PalPage, _ input: inout [String: Any]) {
+        guard page.palKind == .pdf, tool != "clip_from_pdf" else { return }
+        if let named = Self.number(input["pdf_page"]) {
+            pdfPages[page.palStableID] = Int(named) - 1
+            return
+        }
+        let circled = context.circle?.pageID == page.palPageID ? context.circle?.pageIndex : nil
+        guard let index = pdfPages[page.palStableID] ?? circled ?? page.palPageInView else { return }
+        pdfPages[page.palStableID] = index
+        input["pdf_page"] = index + 1
     }
 
     /// Waits a few seconds at most for the page `stableID` to be on their

@@ -57,3 +57,40 @@ extension PDFPage {
         return found
     }
 }
+
+extension PDFPage {
+    /// How many quarter turns clockwise the PDF shows the page at: 0 to 3.
+    var quarterTurns: Int {
+        (rotation % 360 + 360) % 360 / 90
+    }
+
+    /// The crop box's size as the page is shown: turned when the PDF turns
+    /// the page (a scan saved on its side, say).
+    var shownSize: CGSize {
+        let size = bounds(for: .cropBox).size
+        return quarterTurns % 2 == 1 ? CGSize(width: size.height, height: size.width) : size
+    }
+
+    /// From PDF space (y up, from the media box's corner) to page points as
+    /// the page is shown: from its top-left corner, y down, turned as the
+    /// PDF turns it. The ink, notes and pictures on a page are in these,
+    /// so the PDF's own text, and the study pal, go by them too. For a page
+    /// that isn't turned, it only flips y and moves to the crop box's
+    /// corner.
+    var shownTransform: CGAffineTransform {
+        let box = bounds(for: .cropBox)
+        // To the top-left of the page as it is in the file, y down.
+        let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: -box.minX, ty: box.maxY)
+        let turn: CGAffineTransform
+        switch quarterTurns {
+        // (x, y) to (h - y, x): its left side is now its top.
+        case 1: turn = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: box.height, ty: 0)
+        // (x, y) to (w - x, h - y): upside down.
+        case 2: turn = CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: box.width, ty: box.height)
+        // (x, y) to (y, w - x): its right side is now its top.
+        case 3: turn = CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: box.width)
+        default: turn = .identity
+        }
+        return flip.concatenating(turn)
+    }
+}
