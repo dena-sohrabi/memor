@@ -760,7 +760,11 @@ final class PalBrain {
             history.append(contentsOf: round.items)
             rounds += 1
             let did = round.calls.isEmpty ? (round.goOn ? "paused, going on" : "answered") : "tools " + round.calls.map(\.name).joined(separator: ", ")
-            let roundLine = "Turn \(Self.short(token)) round \(rounds): \(did)" + (round.note.map { " · " + $0 } ?? "")
+            // How much she wrote as her reply in it (said out loud in Voice
+            // mode and calls), so an explanation said twice, in the reply and
+            // again in a lesson, shows in the log.
+            let written = replyParts.text.isEmpty ? "" : ", \(replyParts.text.count) characters of reply"
+            let roundLine = "Turn \(Self.short(token)) round \(rounds): \(did)\(written)" + (round.note.map { " · " + $0 } ?? "")
             Self.log.notice("\(roundLine, privacy: .public)")
             // A lesson the response didn't keep (a fallback dropped its
             // call) stops where it is.
@@ -797,6 +801,9 @@ final class PalBrain {
                     // Usually already playing, since its first step came in.
                     lesson.finish(arguments: call.invalid ?? call.arguments)
                     outcome = await lesson.result()
+                    let lines = replyParts.lessonLines
+                    let lessonLine = "Turn \(Self.short(token)) lesson: \(lines.count) lines, \(lines.reduce(0) { $0 + $1.count }) characters"
+                    Self.log.notice("\(lessonLine, privacy: .public)")
                     lessons[call.id] = nil
                 } else if let invalid = call.invalid {
                     outcome = .text("INVALID_JSON: \(invalid.prefix(500)). Send the call again with valid JSON.", isError: true)
