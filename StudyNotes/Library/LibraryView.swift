@@ -2,7 +2,8 @@ import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The first screen: notebooks on top, PDFs below. Tapping one opens it
+/// The first screen: the study pal's quizzes in a row on top (when there
+/// are any), then notebooks, then PDFs. Tapping one opens it
 /// in this same window; Back returns here. Touch and hold one for Open in
 /// New Window, to put it in a window of its own.
 struct LibraryView: View {
@@ -15,6 +16,7 @@ struct LibraryView: View {
 
     @Query(sort: \Notebook.modifiedAt, order: .reverse) private var notebooks: [Notebook]
     @Query(sort: \PDFItem.lastOpenedAt, order: .reverse) private var pdfs: [PDFItem]
+    @Query(sort: \PracticeSet.createdAt, order: .reverse) private var practiceSets: [PracticeSet]
 
     @State private var showsImporter = false
     @State private var importMessage: String?
@@ -31,6 +33,10 @@ struct LibraryView: View {
         NavigationStack(path: $navigator.path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 32) {
+                    if !practiceSets.isEmpty {
+                        practiceRow
+                    }
+
                     section("Notebooks") {
                         ForEach(notebooks) { notebook in
                             Button { open(.notebook(notebook.id)) } label: {
@@ -178,6 +184,29 @@ struct LibraryView: View {
         }
     }
 
+    /// Every quiz she made, newest first, so one closed before it was
+    /// finished can be picked up again. One row that scrolls sideways, so
+    /// the notebooks stay in view however many there are.
+    private var practiceRow: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Practice")
+                .font(.title2.bold())
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 20) {
+                    ForEach(practiceSets) { set in
+                        Button { open(.practice(set.id)) } label: {
+                            PracticeCard(set: set)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu { menu(for: .practice(set)) }
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+        }
+    }
+
     @ViewBuilder
     private func menu(for item: LibraryItem) -> some View {
         Button { open(item.target) } label: {
@@ -242,6 +271,7 @@ struct LibraryView: View {
         switch item {
         case .notebook(let notebook): notebook.title = title
         case .pdf(let pdf): pdf.title = title
+        case .practice(let set): set.title = title
         }
         try? modelContext.save()
     }
@@ -258,6 +288,9 @@ struct LibraryView: View {
             FileStore.removeItem(at: FileStore.pdfURL(fileName: pdf.fileName))
             FileStore.removeItem(at: FileStore.thumbnailURL(for: pdf.id))
             modelContext.delete(pdf)
+        case .practice(let set):
+            // Its page in the Practice notebook stays.
+            modelContext.delete(set)
         }
         try? modelContext.save()
     }
@@ -280,11 +313,13 @@ struct LibraryView: View {
 enum LibraryItem {
     case notebook(Notebook)
     case pdf(PDFItem)
+    case practice(PracticeSet)
 
     var title: String {
         switch self {
         case .notebook(let notebook): notebook.title
         case .pdf(let pdf): pdf.title
+        case .practice(let set): set.title
         }
     }
 
@@ -292,6 +327,7 @@ enum LibraryItem {
         switch self {
         case .notebook(let notebook): .notebook(notebook.id)
         case .pdf(let pdf): .pdf(pdf.id)
+        case .practice(let set): .practice(set.id)
         }
     }
 }

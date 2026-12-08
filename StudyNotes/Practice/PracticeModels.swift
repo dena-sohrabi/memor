@@ -41,6 +41,11 @@ final class PracticeSet {
 
     var isFinished: Bool { finishedAt != nil }
 
+    /// What it is, for the library: "Quiz" (or a future kind's name).
+    var kindLabel: String {
+        kindName == "quiz" ? "Quiz" : kindName.capitalized
+    }
+
     var questions: [PracticeQuestion] {
         (try? JSONDecoder().decode([PracticeQuestion].self, from: questionsData)) ?? []
     }

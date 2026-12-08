@@ -136,3 +136,71 @@ struct ThumbnailView: View {
         }
     }
 }
+
+/// A quiz the study pal made, in the library's Practice row: how far you
+/// got, or your score once it's done.
+struct PracticeCard: View {
+    let set: PracticeSet
+
+    var body: some View {
+        let questions = set.questions
+        let answers = set.answers
+        let answered = answers.filter(\.isSubmitted).count
+        let score = set.score
+        VStack(alignment: .leading, spacing: 6) {
+            Color.clear
+                .aspectRatio(4 / 3, contentMode: .fit)
+                .overlay(alignment: .topLeading) {
+                    Label(set.kindLabel, systemImage: set.isFinished ? "checkmark.seal" : "checklist")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(12)
+                }
+                .overlay {
+                    VStack(spacing: 2) {
+                        if set.isFinished {
+                            Text("\(PracticeSet.format(score.points)) / \(score.total)")
+                                .font(.title.weight(.semibold).monospacedDigit())
+                            if score.waiting > 0 {
+                                Text("\(score.waiting) to check")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text("\(answered) / \(questions.count)")
+                                .font(.title.weight(.semibold).monospacedDigit())
+                            Text(answered == 0 ? "Not started" : "answered")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if !set.isFinished, !questions.isEmpty {
+                        ProgressView(value: Double(answered), total: Double(questions.count))
+                            .padding(12)
+                    }
+                }
+                .background(Color(uiColor: .secondarySystemBackground))
+                .clipShape(.rect(cornerRadius: 12))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(.separator, lineWidth: 0.5)
+                }
+            Text(set.title)
+                .font(.subheadline.weight(.medium))
+                .lineLimit(2)
+            Text(subtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(width: 200, alignment: .leading)
+        .contentShape(.rect)
+        .hoverEffect(.highlight)
+    }
+
+    private var subtitle: String {
+        let made = set.createdAt.formatted(.relative(presentation: .named))
+        return set.scope.isEmpty ? made : "\(set.scope) · \(made)"
+    }
+}
