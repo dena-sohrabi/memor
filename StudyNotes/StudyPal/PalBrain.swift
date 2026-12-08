@@ -235,6 +235,9 @@ final class PalBrain {
         /// model can't be read by another).
         var model: PalBrainModel?
         var instructions = ""
+        /// Claude's system prompt: the instructions as two blocks, the part
+        /// that's the same in every talk cached for an hour on its own.
+        var claudeSystem: [[String: Any]] = []
         /// In the mind's own format.
         var tools: [[String: Any]] = []
         /// The notebooks and PDFs it was about, for her memory.
@@ -244,6 +247,10 @@ final class PalBrain {
         /// Which version of each page she last saw a picture of, and in
         /// which of your messages.
         var seen: [UUID: (version: Int, turn: Int)] = [:]
+        /// The notebooks and PDFs she's been told what she remembers about
+        /// in this talk. It's in the talk from then on, so it isn't sent
+        /// again with every message.
+        var briefed: Set<UUID> = []
     }
 
     /// A message to send again with Try Again.
@@ -320,6 +327,7 @@ final class PalBrain {
             return
         }
         guard !isWorking else { return }
+        keepWarmTask?.cancel()
         let idle = Date.now.timeIntervalSince(lastMessageAt)
         if !history.isEmpty, idle > Self.newTalkAfter || (idle > Self.newTalkAfterCode && usedGPTCode) {
             startNewTalk()
@@ -405,6 +413,7 @@ final class PalBrain {
     /// Starts afresh: what mattered goes into her memory, and the next
     /// message begins a new talk.
     func startNewTalk() {
+        keepWarmTask?.cancel()
         rememberTalk()
         resolveChoice("They started a new topic.")
         endLessons()
@@ -431,7 +440,9 @@ final class PalBrain {
         let definitions = PalTools.definitions(canDraw: canDraw)
         talk.model = model
         talk.mind = model?.mind
-        talk.instructions = StudyPalCharacter.instructions(canDraw: canDraw)
+        let instructions = StudyPalCharacter.instructionParts(canDraw: canDraw)
+        talk.instructions = instructions.fixed + "\n\n" + instructions.perTalk
+        talk.claudeSystem = Self.claudeSystem(fixed: instructions.fixed, perTalk: instructions.perTalk)
         if let model, model.mind == .claude {
             talk.tools = Self.claudeTools(definitions, filteringWebTools: model.hasFilteringWebTools)
         } else {
@@ -443,15 +454,20 @@ final class PalBrain {
     /// background), if there's anything new since last time.
     func rememberTalk() {
         guard messages.count > rememberedCount, messages.contains(where: { $0.role == .student }) else { return }
+        let before = rememberedCount
         rememberedCount = messages.count
-        let lines = messages.compactMap { message -> PalLine? in
-            guard message.isShown else { return nil }
+        var lines: [PalLine] = []
+        // How many of the lines were written down last time.
+        var alreadyRemembered = 0
+        for (index, message) in messages.enumerated() {
+            guard message.isShown else { continue }
             var text = message.text
             if message.circled != nil { text = "(circled part of a page) " + text }
-            guard !text.isEmpty else { return nil }
-            return PalLine(isStudent: message.role == .student, text: text)
+            guard !text.isEmpty else { continue }
+            lines.append(PalLine(isStudent: message.role == .student, text: text))
+            if index < before { alreadyRemembered = lines.count }
         }
-        PalMemoryWriter.remember(lines, talkID: talk.id, items: talk.items, mind: talk.mind ?? PalMind.current ?? .openAI)
+        PalMemoryWriter.remember(lines, alreadyRemembered: alreadyRemembered, talkID: talk.id, items: talk.items, mind: talk.mind ?? PalMind.current ?? .openAI)
     }
 
     // MARK: Choices
@@ -547,10 +563,12 @@ final class PalBrain {
             if let selection = snapshot.selection?.trimmingCharacters(in: .whitespacesAndNewlines), !selection.isEmpty {
                 notes.append("Text they selected on \(name): “\(selection)”")
             }
-            if PalMemoryStore.isOn, let item = PalMemoryStore.shared.item(page.palItemID), !item.notes.isEmpty {
+            // What she remembers about it, the first time it comes up in the talk.
+            let firstTime = talk.briefed.insert(page.palItemID).inserted
+            if firstTime, PalMemoryStore.isOn, let item = PalMemoryStore.shared.item(page.palItemID), !item.notes.isEmpty {
                 notes.append("What you remember about “\(page.palItemTitle)”:\n" + item.notes.map { "- \($0.text)" }.joined(separator: "\n"))
             }
-            if PalMemoryStore.isOn {
+            if firstTime, PalMemoryStore.isOn {
                 let store = PalMemoryStore.shared
                 let topics = store.topics(in: page.palItemID).filter { $0.level != .strong }.prefix(10)
                 if !topics.isEmpty {
@@ -703,11 +721,13 @@ final class PalBrain {
         if retry.checkIn, Self.isQuiet(reply(replyID)) {
             settleQuietCheckIn(replyID: replyID, historyCount: historyCount, before: before)
             onReply?("", true)
+            keepWarm()
             return
         }
         finishedReplies += 1
         onReply?(replyParts.voicedReply, true)
         if messages.count - rememberedCount >= 12 { rememberTalk() }
+        keepWarm()
     }
 
     // MARK: Lessons
@@ -762,6 +782,7 @@ final class PalBrain {
         guard let start, start.pageChanges == pageChanges else { return }
         if history.count > historyCount { history.removeSubrange(historyCount...) }
         talk.seen = before.seen
+        talk.briefed = before.briefed
         talk.userTurns = before.userTurns
         lastMessageAt = start.lastMessageAt
         if let last = messages.last, last.role == .student, last.isCheckIn { messages.removeLast() }
@@ -968,25 +989,45 @@ final class PalBrain {
         }
     }
 
-    private func streamClaude(effort: String, turn: UUID, onText: (String) -> Void) async throws -> Round {
+    /// A request to Claude for the talk, with `messages`.
+    private func claudeBody(effort: String, messages: [[String: Any]]) -> [String: Any] {
         var body: [String: Any] = [
             "model": talk.model?.id ?? ClaudeClient.model,
             "max_tokens": 128_000,
-            "system": talk.instructions,
+            "system": talk.claudeSystem,
             "tools": talk.tools,
             "tool_choice": ["type": "auto"],
             // If the history ever doesn't match what a thinking block was
             // made with, that block is left out rather than the request failing.
             "thinking": ["type": "adaptive", "block_binding": ["prefix_mismatch_behavior": "drop_block"]] as [String: Any],
             "output_config": ["effort": effort],
-            // Follow-up messages reuse the cached talk instead of paying for it again.
+            // Follow-up messages reuse the cached talk instead of paying for
+            // it again (for 5 minutes after the request that last used it).
             "cache_control": ["type": "ephemeral"],
-            "messages": history,
+            "messages": messages,
         ]
         if talk.model?.hasServerFallback ?? true {
             // On a safety-classifier decline, retry on a fallback model in the same call.
             body["fallbacks"] = "default"
         }
+        return body
+    }
+
+    /// Claude's system prompt: the part of her instructions that's the same
+    /// in every talk, cached for an hour (with the tools, which come before
+    /// it), then the part that changes from talk to talk. So a new talk
+    /// reads the tools and most of her instructions from the cache, instead
+    /// of writing them all again.
+    private static func claudeSystem(fixed: String, perTalk: String) -> [[String: Any]] {
+        [
+            ["type": "text", "text": fixed, "cache_control": ["type": "ephemeral", "ttl": "1h"]],
+            ["type": "text", "text": perTalk],
+        ]
+    }
+
+    private func streamClaude(effort: String, turn: UUID, onText: (String) -> Void) async throws -> Round {
+        let body = claudeBody(effort: effort, messages: history)
+        lastClaudeRequestAt = .now
         var blocks: [Int: [String: Any]] = [:]
         var partialInputs: [Int: String] = [:]
         /// Blocks that are lessons, with their call ids: they start playing
@@ -1142,6 +1183,74 @@ final class PalBrain {
         return tools
     }
 
+    // MARK: Keeping Claude's cache warm
+
+    /// Claude keeps a talk in its cache for 5 minutes after the request that
+    /// last used it started. A message after that writes the whole talk to
+    /// the cache again, at more than its full price. So while the talk is
+    /// quiet, she sends the last request again every few minutes with
+    /// `max_tokens` 0: it only reads the cache (a twentieth of the price),
+    /// keeps it for another 5 minutes, and writes nothing.
+    private static let keepWarmAfter: TimeInterval = 4 * 60
+    private static let cacheLifetime: TimeInterval = 5 * 60
+
+    /// Anthropic turned down a keep-warm request, so she stops sending them.
+    private static var keepWarmRefused = false
+
+    @ObservationIgnored private var keepWarmTask: Task<Void, Never>?
+    /// When the last request to Claude in this talk started.
+    @ObservationIgnored private var lastClaudeRequestAt = Date.distantPast
+
+    /// Keeps the talk in Claude's cache until your next message, or until
+    /// the talk is quiet long enough that the next message starts a new one.
+    private func keepWarm() {
+        keepWarmTask?.cancel()
+        guard talk.mind == .claude, !Self.keepWarmRefused, !history.isEmpty else { return }
+        let talkID = talk.id
+        keepWarmTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let due = self?.lastClaudeRequestAt.addingTimeInterval(Self.keepWarmAfter) else { return }
+                if due > .now {
+                    try? await Task.sleep(for: .seconds(due.timeIntervalSinceNow))
+                    continue
+                }
+                guard let self, self.talk.id == talkID, !self.isWorking,
+                      // The cache is already gone (Memor was in the
+                      // background): the next message pays for it anyway.
+                      Date.now.timeIntervalSince(self.lastClaudeRequestAt) < Self.cacheLifetime,
+                      // The next message starts a new talk anyway.
+                      Date.now.timeIntervalSince(self.lastMessageAt) < Self.newTalkAfter else { return }
+                guard UIApplication.shared.applicationState == .active else {
+                    try? await Task.sleep(for: .seconds(15))
+                    continue
+                }
+                guard await self.sendKeepWarm() else { return }
+            }
+        }
+    }
+
+    /// Sends the talk's last request again with `max_tokens` 0: the talk
+    /// as it was then, without her answer to it (her next request starts
+    /// with it, so the cache is found there). False if it didn't work.
+    private func sendKeepWarm() async -> Bool {
+        var messages = history
+        if messages.last?["role"] as? String == "assistant" { messages.removeLast() }
+        guard !messages.isEmpty else { return false }
+        var body = claudeBody(effort: Self.talkEffort, messages: messages)
+        body["max_tokens"] = 0
+        lastClaudeRequestAt = .now
+        do {
+            try await ClaudeClient.send(body: body, for: .brain)
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            // The API doesn't take it (an invalid request): not again.
+            if let error = error as? ClaudeError, case .other = error { Self.keepWarmRefused = true }
+            return false
+        }
+    }
+
     // MARK: History items
 
     private static func userMessage(_ parts: [Part], for mind: PalMind) -> [String: Any] {
@@ -1222,6 +1331,7 @@ final class PalBrain {
             // Nothing she did is kept: your message goes too.
             if history.count > historyCount { history.removeSubrange(historyCount...) }
             talk.seen = before.seen
+            talk.briefed = before.briefed
             talk.userTurns = before.userTurns
             if isCheckingIn {
                 // A check-in cut short before she did anything: gone.
@@ -1267,6 +1377,7 @@ final class PalBrain {
         if settled == historyCount, !didSomething {
             if history.count > historyCount { history.removeSubrange(historyCount...) }
             talk.seen = before.seen
+            talk.briefed = before.briefed
             talk.userTurns = before.userTurns
             messages.removeAll { $0.id == replyID }
             errorText = message

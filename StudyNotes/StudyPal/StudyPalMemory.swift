@@ -121,9 +121,11 @@ struct PalMemory: Codable, Equatable {
 
     static let maxNotes = 60
     static let maxTalks = 200
-    static let maxItemNotes = 12
+    /// Where they are in it and what's still open or shaky: a few notes,
+    /// kept current, not a diary.
+    static let maxItemNotes = 4
     static let maxTopics = 150
-    static let maxEvidence = 6
+    static let maxEvidence = 3
 
     init() {}
 
@@ -133,6 +135,21 @@ struct PalMemory: Codable, Equatable {
         talks = try container.decodeIfPresent([Talk].self, forKey: .talks) ?? []
         items = try container.decodeIfPresent([UUID: Item].self, forKey: .items) ?? [:]
         topics = try container.decodeIfPresent([Topic].self, forKey: .topics) ?? []
+    }
+
+    /// Keeps it within its limits, the newest kept: memory saved when the
+    /// limits were bigger is trimmed. True if anything changed.
+    mutating func trim() -> Bool {
+        var changed = false
+        for (id, item) in items where item.notes.count > Self.maxItemNotes {
+            items[id]?.notes.removeFirst(item.notes.count - Self.maxItemNotes)
+            changed = true
+        }
+        for index in topics.indices where topics[index].evidence.count > Self.maxEvidence {
+            topics[index].evidence.removeFirst(topics[index].evidence.count - Self.maxEvidence)
+            changed = true
+        }
+        return changed
     }
 }
 
@@ -204,8 +221,9 @@ final class PalMemoryStore {
     private init() {
         let fromCloud = NSUbiquitousKeyValueStore.default.data(forKey: Self.cloudKey).flatMap(Self.decode)
         memory = fromCloud ?? Self.loadFile() ?? PalMemory()
+        let trimmed = memory.trim()
         // Memory from before iCloud goes up the first time.
-        if fromCloud == nil, memory != PalMemory() { save() }
+        if trimmed || (fromCloud == nil && memory != PalMemory()) { save() }
 
         // Saved on another iPad, or iCloud's first download on this one.
         _ = NotificationCenter.default.addObserver(
@@ -474,7 +492,8 @@ final class PalMemoryStore {
         if let data = NSUbiquitousKeyValueStore.default.data(forKey: Self.cloudKey), let fromCloud = Self.decode(data) {
             guard fromCloud != memory else { return }
             memory = fromCloud
-            writeFile(data)
+            // From an iPad with an older Memor, which kept more.
+            if memory.trim() { save() } else { writeFile(data) }
         } else if memory != PalMemory() {
             // iCloud has none: iCloud drops what's saved before its first
             // download on an iPad, so save it again.
@@ -576,12 +595,15 @@ enum PalMemoryWriter {
     static let log = Logger(subsystem: "com.denasohrabi.memor", category: "memory")
 
     /// Remembers a talk in the background. Does nothing when remembering
-    /// is off or the student didn't say anything. `items` are the
+    /// is off or the student didn't say anything new. `items` are the
     /// notebooks and PDFs it was about, by id, with their titles.
-    static func remember(_ lines: [PalLine], talkID: UUID, items: [UUID: String], mind: PalMind) {
-        guard PalMemoryStore.isOn, mind.hasKey, lines.contains(where: \.isStudent) else { return }
+    /// `alreadyRemembered`: how many of the lines were written down last
+    /// time (a talk that went on), so only what's new is added.
+    static func remember(_ lines: [PalLine], alreadyRemembered: Int = 0, talkID: UUID, items: [UUID: String], mind: PalMind) {
+        let alreadyRemembered = min(max(alreadyRemembered, 0), lines.count)
+        guard PalMemoryStore.isOn, mind.hasKey, lines[alreadyRemembered...].contains(where: \.isStudent) else { return }
         let date = Date.now
-        let (input, keys) = request(for: lines, items: items, at: date)
+        let (input, keys) = request(for: lines, alreadyRemembered: alreadyRemembered, items: items, at: date)
         Task {
             let started = ContinuousClock.now
             do {
@@ -618,7 +640,7 @@ enum PalMemoryWriter {
     /// What she remembers now (each note with a short key the model can
     /// point at), the notebooks and PDFs the talk was about, and the talk,
     /// newest part kept if it's long.
-    private static func request(for lines: [PalLine], items: [UUID: String], at date: Date) -> (String, PalMemoryKeys) {
+    private static func request(for lines: [PalLine], alreadyRemembered: Int, items: [UUID: String], at date: Date) -> (String, PalMemoryKeys) {
         let store = PalMemoryStore.shared
         var keys = PalMemoryKeys()
         var remembered: [String] = []
@@ -650,12 +672,15 @@ enum PalMemoryWriter {
         let name = StudyPalCharacter.name ?? "The study pal"
         var talk: [String] = []
         var length = 0
-        for line in lines.reversed() {
+        for (index, line) in lines.enumerated().reversed() {
             let text = String(line.text.prefix(1_500))
             let entry = "\(line.isStudent ? "Student" : name): \(text)"
             length += entry.count
             if length > 16_000 { break }
             talk.append(entry)
+            if index == alreadyRemembered, index > 0 {
+                talk.append("(Everything above this line was already written down earlier. Only what follows is new.)")
+            }
         }
         let input = """
             Today is \(date.formatted(.dateTime.weekday(.wide).month(.wide).day().year())).
@@ -694,21 +719,27 @@ enum PalMemoryWriter {
     }
 
     private static let prompt = """
-        You keep the memory of a study pal: a small creature in the Memor notes app who studies with a student and is their friend. You get what she remembers now, the notebooks and PDFs the talk was about, and the talk. Write down what will help her be a better friend and study pal to this person later.
+        You keep the memory of a study pal: a small creature in the Memor notes app who studies with a student and is their friend. You get what she remembers now, the notebooks and PDFs the talk was about, and the talk. Her memory is read at the start of every talk, so it has to be small, current and useful: only what will still matter in a week, nothing she could see by looking at the page, never a diary of what happened.
 
         Reply with JSON only, no other text:
         {"add": [{"kind": "about", "text": "..."}], "update": [{"id": "n2", "text": "..."}], "remove": ["n5"], "add_item_notes": [{"item": "i1", "text": "..."}], "update_item_notes": [{"id": "m1", "text": "..."}], "remove_item_notes": ["m3"], "topics": [{"name": "...", "subject": "...", "level": "weak", "evidence": "...", "item": "i1"}], "summary": "...", "follow_up": "...", "new_name": ""}
 
-        - "about" notes: what a good friend would remember about the person, whatever they're studying: their name, what and where they study, upcoming exams and deadlines (with real dates, worked out from today's date), their goals, what they shared about their life, running jokes.
-        - "style" notes: how to be the best pal for them: the tone and humor they enjoy, how much detail they want, how they like things explained, how they like to be encouraged or corrected, and their language. Only what this talk showed, or what they asked for.
-        - Item notes ("add_item_notes", by the item's key): what she should know next time that notebook or PDF is open: what it covers, where the student is in it, what they found hard or got wrong, what they still want to do. Facts about one subject go here, not in "about" notes.
-        - "topics": what they're learning, and how it's going, whatever the subject. A topic is one teachable idea or skill, named the way their material names it, in its language ("Meiosis", "Integration by parts", "Past perfect", "قانون دوم نیوتن"), with its subject. "level": "weak" when they struggled (got it wrong, asked again, were confused), "strong" when they showed they know it (explained it, answered right without help), "learning" when they're working on it or it's not clear yet, "forget" to drop one that was wrong. "evidence": one short sentence on what happened in this talk. "item": the key of the notebook or PDF it's in, or empty. Use a topic's exact name from the list to change it; add a new one only for something that really came up. Judge from what they did, not from a single slip. Leave the list empty when no topic really came up.
-        - Each note is one short sentence in the third person ("Studies biology at university.", "Gets dominant and recessive alleles mixed up.").
-        - Don't add what's already remembered. Update a note that changed or got more precise, using its id. Remove notes that turned out wrong, that they asked her to forget, or that no longer matter. When something is past, update it ("Had a biology exam on November 20.").
+        What not to keep (this matters most):
+        - Instructions for the task at hand. "Don't summarize this", "put the formulas beside questions 61–80 in bold black", "nothing in that margin", "all on one page", "in Persian" were about that moment and that page; she'll be told again if it matters. They are not style notes and not follow-ups.
+        - What was taught or answered: facts, explanations, answers to questions ("Q103 is option 2", how osmosis works). It's in their notes and their books.
+        - Time on pages, visits, pencil strokes, which page they reached minutes ago, and anything else that will be stale tomorrow.
+        - Anything already remembered, in other words. When a note is close to one she has, update that one (by its id) or leave it.
+
+        What to keep:
+        - "about" notes: lasting things about the person: their name, what and where they study, exams and deadlines (with real dates, worked out from today's date), goals, what they shared about their life. When something is past, update it ("Had a biology exam on November 20.") or remove it once it no longer matters.
+        - "style" notes: how they want her to be, in general, across subjects and talks: only when they say it's how they always want it ("I always want full detail, never recaps", "I learn better from diagrams"), or the same wish came up again. Write it as a general rule ("Wants full detail and no recaps."), not about one page or question.
+        - Item notes, per notebook or PDF (by the item's key): its current state in at most three short notes: what it covers, where they are in it, and what's still open or shaky for them ("Still mixes up lactose and maltose."). Rewrite the notes it already has (update or remove by id) so they stay current, instead of adding another note about the same thing.
+        - "topics": what they're learning and how their understanding is going, whatever the subject. A topic is one teachable idea or skill, named the way their material names it, in its language ("Meiosis", "Integration by parts", "قانون دوم نیوتن"), with its subject. "level": "weak" when they struggled (got it wrong, asked again, were confused), "strong" when they showed they know it (explained it, answered right without help), "learning" when they're working on it or it's not clear yet, "forget" to drop one that was wrong. "evidence": one short sentence about their understanding ("Answered the sucrose question right after mixing it up before."), never about time or strokes. Use a topic's exact name from the list to change it; add one only for something that really came up. Judge from what they did, not from a single slip. Leave the list empty when no topic really came up.
+        - Each note is one short sentence in the third person.
         - Never keep passwords, account or ID numbers, addresses, or anything they asked her not to remember. For sensitive things like health or family troubles, keep only what a caring friend would, in gentle words.
-        - "summary": one or two sentences on what this talk was about, starting with the subject ("Genetics: went over Mendel's laws; dominance finally clicked."). Empty if they didn't really talk.
-        - "follow_up": one thing she could pick up next time, or empty.
+        - "summary": one short sentence on what the whole talk was about, starting with the subject ("Genetics: Mendel's laws; dominance finally clicked."). Empty if they didn't really talk.
+        - "follow_up": something the student said they want to do next, or a question they left open, in a few words; otherwise empty. Not an instruction for how to do it.
         - "new_name": the name they gave her in this talk, if they named or renamed her; otherwise empty.
-        - If nothing is worth remembering, use empty lists and strings.
+        - Usually most of these stay empty. If nothing is worth remembering, use empty lists and strings.
         """
 }

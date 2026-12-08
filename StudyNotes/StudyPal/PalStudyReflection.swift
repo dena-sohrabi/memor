@@ -93,11 +93,6 @@ final class PalStudyReflection {
 
     // MARK: Looking back
 
-    /// The notebooks and PDFs by short key ("i1"), for the model.
-    private struct Keys {
-        var items: [String: (id: UUID, title: String)] = [:]
-    }
-
     private enum Part {
         case text(String)
         case image(Data)
@@ -106,15 +101,22 @@ final class PalStudyReflection {
     private func lookBack(at trail: PalStudyTrail, mind: PalMind, context: ModelContext) async -> Bool {
         let started = ContinuousClock.now
         let titles = StudyHistory.currentTitles(context: context)
-        var keys = Keys()
+        // The notebooks and PDFs ("i1") and her notes on them ("m1"), by
+        // short keys the model points at.
+        var keys = PalMemoryKeys()
         var parts: [Part] = []
         var overview: [String] = []
+        var noteNumber = 0
         for (index, item) in trail.items.enumerated() where item.seconds >= 60 {
             guard let id = item.item.id else { continue }
             let key = "i\(index + 1)"
             let title = titles[id] ?? item.item.title
             keys.items[key] = (id, title)
-            let notes = PalMemoryStore.shared.item(id)?.notes.map { "    - \($0.text)" } ?? []
+            let notes = (PalMemoryStore.shared.item(id)?.notes ?? []).map { note -> String in
+                noteNumber += 1
+                keys.itemNotes["m\(noteNumber)"] = (id, note.id)
+                return "    [m\(noteNumber)] \(note.text)"
+            }
             overview.append("[\(key)] \(item.item.kind == .pdf ? "PDF" : "Notebook") “\(title)”: \(PalStudyTrail.duration(item.seconds))" + (notes.isEmpty ? "" : "\n  What she remembers about it:\n" + notes.joined(separator: "\n")))
         }
         guard !keys.items.isEmpty else { return true }
@@ -149,27 +151,25 @@ final class PalStudyReflection {
             PalMemoryWriter.log.error("Couldn't look back at study: \(error.localizedDescription, privacy: .public)")
             return false
         }
-        guard let start = reply.firstIndex(of: "{"), let end = reply.lastIndex(of: "}"), start < end,
-              let object = (try? JSONSerialization.jsonObject(with: Data(reply[start...end].utf8))) as? [String: Any] else {
+        guard var update = PalMemoryUpdate(reply: reply) else {
             PalMemoryWriter.log.error("The look-back reply wasn't JSON.")
             return false
         }
-        let changes = (object["topics"] as? [[String: Any]] ?? []).compactMap { PalTopicChange(json: $0, items: { keys.items[$0] }) }
-        store.applyTopics(changes)
-        var notes = 0
-        for note in object["item_notes"] as? [[String: Any]] ?? [] {
-            guard let key = note["item"] as? String, let item = keys.items[key],
-                  let text = note["text"] as? String, !text.isEmpty else { continue }
-            store.remember(String(text.prefix(400)), kind: .about, itemID: item.id, itemTitle: item.title)
-            notes += 1
-        }
+        // Only topics and notes on these notebooks and PDFs: nobody talked.
+        update.added = []
+        update.updated = []
+        update.removed = []
+        update.summary = ""
+        update.followUp = ""
+        update.newName = ""
+        store.apply(update, keys: keys, talkID: UUID(), at: .now)
         let elapsed = ContinuousClock.now - started
-        PalMemoryWriter.log.notice("Looked back at \(trail.seconds / 60, privacy: .public) min of study in \(elapsed.components.seconds, privacy: .public)s: \(changes.count, privacy: .public) topic changes, \(notes, privacy: .public) notes")
+        PalMemoryWriter.log.notice("Looked back at \(trail.seconds / 60, privacy: .public) min of study in \(elapsed.components.seconds, privacy: .public)s: \(update.topics.count, privacy: .public) topic changes, \(update.addedItemNotes.count + update.updatedItemNotes.count + update.removedItemNotes.count, privacy: .public) note changes")
         return true
     }
 
     /// The pages that matter most: the most time, and the most returns.
-    private func pages(of trail: PalStudyTrail, keys: Keys, context: ModelContext) async -> [Part] {
+    private func pages(of trail: PalStudyTrail, keys: PalMemoryKeys, context: ModelContext) async -> [Part] {
         var chosen: [(key: String, kind: StudyItem.Kind, id: UUID, page: PalStudyTrail.Page)] = []
         for (key, item) in keys.items {
             guard let found = trail.items.first(where: { $0.item.id == item.id }) else { continue }
@@ -295,14 +295,16 @@ final class PalStudyReflection {
     }
 
     private static let prompt = """
-        You keep track of what a student is learning, for their study pal: a small creature in the Memor notes app who studies with them. Nobody talked: they studied on their own, and you look back at it the way a good tutor would after watching them work. You get each notebook and PDF they used, the time on each page and how often they came back to it, the pages that mattered most (their text, what they highlighted, typed or wrote by hand), and the topics she already keeps. They could be studying anything, at any level, in any language.
+        You keep track of what a student is learning, for their study pal: a small creature in the Memor notes app who studies with them. Nobody talked: they studied on their own, and you look back at it the way a good tutor would after watching them work. You get each notebook and PDF they used with what she remembers about it, the time on each page and how often they came back to it, the pages that mattered most (their text, what they highlighted, typed or wrote by hand), and the topics she already keeps. They could be studying anything, at any level, in any language.
+
+        Her memory is read at the start of every talk, so it has to stay small and current. Most of the time the right answer changes little or nothing.
 
         Reply with JSON only, no other text:
-        {"topics": [{"name": "...", "subject": "...", "level": "learning", "evidence": "...", "item": "i1"}], "item_notes": [{"item": "i1", "text": "..."}]}
+        {"topics": [{"name": "...", "subject": "...", "level": "learning", "evidence": "...", "item": "i1"}], "add_item_notes": [{"item": "i1", "text": "..."}], "update_item_notes": [{"id": "m1", "text": "..."}], "remove_item_notes": ["m2"]}
 
-        - "topics": what those pages are about, and what their studying shows. A topic is one teachable idea or skill, named the way their material names it, in its language, with its subject. Use a topic's exact name from her list to change it. "level": "learning" for something they're working through; "weak" only with real signs of struggle (many returns to the same page, a long time on it, crossed-out or wrong working in their handwriting); "strong" only when their own work shows it (correct worked answers); "forget" to drop one that was wrong. Time and returns are hints, not proof: a page they kept going back to may be hard, or just important; a quick pass is reading or review. Never call something weak or strong from one short visit. "evidence": one short sentence on what you saw ("Spent 14 minutes on page 233 and came back 3 times."). "item": the key of the notebook or PDF.
-        - Only topics they really spent time on: a handful at most, not every heading on a page. Don't add a topic that's already there under another name.
-        - "item_notes": at most one or two per notebook or PDF, only if useful next time: where they've got to ("Reached page 240, chapter 12."), what they kept coming back to, what their own work shows. One short sentence each, in the third person. Not what she already remembers.
-        - If nothing is worth keeping, reply with empty lists.
+        - "topics": what their own work on those pages shows about their understanding. A topic is one teachable idea or skill, named the way their material names it, in its language, with its subject. Use a topic's exact name from her list to change it. "level": "learning" for something they're working through; "weak" only when their work shows struggle (wrong or crossed-out working, a question left unanswered, the same page again and again with no progress); "strong" only when their own work shows it (correct worked answers); "forget" to drop one that was wrong. Time and returns are hints, not proof: a page they kept going back to may be hard, or just important. Never call something weak or strong from one short visit. "evidence": one short sentence on what their work shows ("Wrote sucrose as two glucoses."), not minutes, visits or strokes. "item": the key of the notebook or PDF.
+        - Only topics their work really says something about: a handful at most, not every heading on a page. Don't add a topic that's already there under another name.
+        - Notes on each notebook or PDF: at most three, kept current: where they are in it, and what's still open or shaky. Rewrite her notes (update_item_notes by id) when they've moved on, and remove ones that are outdated or repeat another, instead of adding a new note about the same thing. Add one only for something new and lasting. One short sentence each, in the third person. Never what was on the page (it's there), never time, visits or strokes.
+        - If nothing is worth changing, reply with empty lists.
         """
 }

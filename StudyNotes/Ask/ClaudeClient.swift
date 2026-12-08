@@ -62,7 +62,22 @@ enum ClaudeClient {
         try await stream(body: JSONSerialization.data(withJSONObject: body), meter: meter, onEvent: onEvent)
     }
 
-    private static func stream(body: Data, meter: ClaudeUsageMeter, onEvent: ([String: Any]) -> Void) async throws {
+    /// Sends a Messages request without streaming and returns the response.
+    /// The tokens it used go into the usage log as `purpose`.
+    @discardableResult
+    static func send(body: [String: Any], for purpose: AIPurpose, turn: UUID? = nil) async throws -> [String: Any] {
+        let meter = ClaudeUsageMeter(model: body["model"] as? String ?? Self.model, purpose: purpose, turn: turn)
+        let request = try messagesRequest(body: JSONSerialization.data(withJSONObject: body))
+        let (data, response) = try await perform { try await session.data(for: request) }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw ClaudeError(status: status, body: data) }
+        let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        meter.read(["type": "message_start", "message": message])
+        meter.finish()
+        return message
+    }
+
+    private static func messagesRequest(body: Data) throws -> URLRequest {
         guard let key = APIKeyStore.read() else { throw ClaudeError.noKey }
         var request = URLRequest(url: messagesURL)
         request.httpMethod = "POST"
@@ -71,6 +86,11 @@ enum ClaudeClient {
         request.setValue(key, forHTTPHeaderField: "x-api-key")
         request.setValue(apiVersion, forHTTPHeaderField: "anthropic-version")
         request.setValue(betas, forHTTPHeaderField: "anthropic-beta")
+        return request
+    }
+
+    private static func stream(body: Data, meter: ClaudeUsageMeter, onEvent: ([String: Any]) -> Void) async throws {
+        let request = try messagesRequest(body: body)
 
         let (bytes, response) = try await perform { try await session.bytes(for: request) }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
