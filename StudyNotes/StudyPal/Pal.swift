@@ -70,7 +70,8 @@ final class Pal {
     private(set) var hasLiveCalls = LiveServerStore.isSetUp
 
     /// A key was added or removed, her mind changed, or the Live server
-    /// was set up or removed, in Settings. The next talk uses it.
+    /// was set up or removed, in Settings. Your next message starts a new
+    /// talk with it (`PalBrain.send`).
     func keyChanged() {
         hasKey = PalMind.current != nil
         hasLiveCalls = LiveServerStore.isSetUp

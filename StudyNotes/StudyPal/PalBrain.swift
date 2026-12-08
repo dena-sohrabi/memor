@@ -340,7 +340,11 @@ final class PalBrain {
         guard !isWorking else { return }
         keepWarmTask?.cancel()
         let idle = Date.now.timeIntervalSince(lastMessageAt)
-        if !history.isEmpty, idle > Self.newTalkAfter || (idle > Self.newTalkAfterCode && usedGPTCode) {
+        // A talk keeps its model, so after you pick another one in Settings
+        // (or a key is added or removed) the next message starts a new talk
+        // with it, instead of carrying on with the old one.
+        let modelChanged = talk.model?.id != PalBrainModel.current?.id
+        if !history.isEmpty, idle > Self.newTalkAfter || (idle > Self.newTalkAfterCode && usedGPTCode) || modelChanged {
             let why = idle > Self.newTalkAfter ? "quiet for \(Int(idle / 60)) min"
                 : idle > Self.newTalkAfterCode && usedGPTCode ? "GPT's code workspace expired" : "another model was picked"
             let ending = "Talk \(Self.short(talk.id)) ends: \(why)"
@@ -526,7 +530,7 @@ final class PalBrain {
             lines.append(PalLine(isStudent: message.role == .student, text: text))
             if index < before { alreadyRemembered = lines.count }
         }
-        PalMemoryWriter.remember(lines, alreadyRemembered: alreadyRemembered, talkID: talk.id, items: talk.items, mind: talk.mind ?? PalMind.current ?? .openAI)
+        PalMemoryWriter.remember(lines, alreadyRemembered: alreadyRemembered, talkID: talk.id, items: talk.items, mind: PalMind.current ?? talk.mind ?? .openAI)
     }
 
     // MARK: Choices
