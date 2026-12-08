@@ -26,7 +26,7 @@ block() {
 }
 {
   print "import AppKit\nimport PencilKit\nimport Synchronization\n"
-  for name in PalStrokeKey PalInkGroup PalInkReading PalClearance PalWritingWidth; do
+  for name in PalStrokeKey PalInkGroup PalInkReading PalClearance PalWritingWidth PalFlow; do
     block $name $pal/PalPageSupport.swift
   done
   block PalColor $pal/PalTools.swift

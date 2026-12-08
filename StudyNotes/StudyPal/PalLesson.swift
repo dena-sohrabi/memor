@@ -240,8 +240,9 @@ final class PalLesson {
         }
         let wasSaid = await speaking?.value ?? false
         if !wasSaid, !line.isEmpty, !isStopped {
-            // Not said out loud: time to read it before the next step.
-            let reading = min(max(Double(words) / 3.5, 1), 6)
+            // Not said out loud: time to read it before the next step (a
+            // step that really explains something is a few sentences).
+            let reading = min(max(Double(words) / 3.5, 1), 20)
             let elapsed = ContinuousClock.now - started
             let rest = Duration.seconds(reading) - elapsed
             if rest > .zero { try? await Task.sleep(for: rest) }
@@ -281,6 +282,11 @@ final class PalLesson {
         let hasSpot = Self.number(input[xKey]) != nil && Self.number(input[yKey]) != nil
         let isTucked = tool == "write_by_hand" && ["after_line", "above_text", "below_text"].contains { !(Self.text(input[$0]) ?? "").isEmpty }
 
+        // Persian writing, and everything in a lesson taught in Persian,
+        // goes from the right, the way a Persian board does.
+        context.rightToLeft = PalInk.isRightToLeft(step.say)
+            || (["write_by_hand", "add_note"].contains(tool) && PalInk.isRightToLeft(Self.text(input["text"]) ?? ""))
+
         if continuesDrawing, let drawing {
             // The same box, so the drawing's units land where they did before.
             let longer = max(drawing.box.width, drawing.box.height, 1)
@@ -294,7 +300,6 @@ final class PalLesson {
                 context.beside = previous
             } else {
                 context.under = previous
-                context.alignsRight = tool == "write_by_hand" && PalInk.isRightToLeft(Self.text(input["text"]) ?? "")
             }
         } else if tool == "mark", let lastThing,
                   Self.number(input["x"]) == nil, (Self.text(input["text"]) ?? "").isEmpty, (Self.text(input["line"]) ?? "").isEmpty {
@@ -537,7 +542,7 @@ final class PalLesson {
             Put the whole explanation in the lesson: every heading, number, label, line and arrow goes in the step that talks about it, so it appears as you say it. Whatever you add after the lesson, or in other tool calls beside it, shows up after you've stopped talking, out of step with what you said. Never leave a diagram's details for later.
 
             A step's input is what its tool takes, plus these, for lessons:
-            - Leave x and y null: the first thing goes in free space beside what they circled (or in view), and each next thing on the next line under the one before (under the whole of a diagram), like notes down a board. beside: true puts it to the right of the step before instead (a picture beside the notes). Give x and y to put it somewhere else.
+            - Leave x and y null: the first thing goes in free space beside what they circled (or in view), and each next thing on the next line under the one before (under the whole of a diagram), like notes down a board. beside: true puts it beside the step before instead (a picture beside the notes: to their right, or their left in Persian). In Persian everything lines up from the right. Give x and y to put it somewhere else.
             - A diagram or graph grows over several steps. Its first draw step sets the box; each next draw step with same_drawing: true carries on in the same box and coordinates, drawing the part you're talking about together with its labels (draw's labels, at the drawing's own points). A graph, say: the axes with their names and the numbers along them; then the curve; then each line, level or phase that matters, with its value or name, as you explain it; then an arrow or a circle (drawn) on the key part.
             - mark with no area, text or line marks what the step before put on the page (underline the heading you just wrote, box a result).
             - turn_to moves the lesson the way a tutor turns from the book to the board and back. Input: to ("board" or "book") and title (the board page's title, or null). "board" opens a fresh page in your Board notebook on their screen, room to explain on, starting at its top (the same page if the lesson's been there already). "book" goes back to the page the lesson started on, by what they circled. The steps after it go on that page. Say where you're going in its line ("Let me show you on the board."; "Now look at what the book says.").
@@ -547,7 +552,7 @@ final class PalLesson {
         let step: [String: Any] = [
             "type": "object",
             "properties": [
-                "say": ["type": "string", "description": "What you say during this step: one or two short, natural sentences, as you'd say them beside them, in the language you're talking in."],
+                "say": ["type": "string", "description": "What you say during this step, as you'd say it beside them, in the language you're talking in: as much as this step needs to really explain it (what happens, why, how it links up), usually two to five natural sentences."],
                 "tool": ["type": ["string", "null"], "enum": (tools as [Any]) + [NSNull()], "description": "The tool for what you do on the page while you say it, or null to only say it."] as [String: Any],
                 "input": ["type": ["object", "null"], "description": "That tool's input, as you'd give it to the tool, with the lesson extras (beside, same_drawing); for turn_to, its to and title. Null with no tool."] as [String: Any],
             ] as [String: Any],

@@ -158,6 +158,8 @@ do {
         "DNA → RNA → پروتئین",
         "«یاخته» یعنی cell، و «بافت» یعنی tissue.",
         "Remember: گلوکز = glucose, اکسیژن = oxygen.",
+        "ATP در میتوکندری ساخته می‌شود و انرژی سلول را تأمین می‌کند.",
+        "DNA پلیمرازها رشته جدید را از ۵′ به ۳′ می‌سازند.",
     ]
     for line in lines {
         sheet.write(line, letterHeight: 16, maxWidth: 860)
@@ -240,31 +242,64 @@ do {
     try sheet.save("5-persian-fonts")
 }
 
-// 6. How wide her notes come out: a few sentences at the widths the app
-// gives her when she picks no width (`PalWritingWidth`), on a PDF page and
-// on a notebook page on screen.
+// 6. How wide her notes come out when she picks no width
+// (`PalWritingWidth`): across the room there is, on a PDF page and on a
+// notebook page on screen.
 do {
     let sheet = Sheet(width: 1200)
     let answer = "Light reactions make ATP and NADPH in the thylakoids. The Calvin cycle then uses them in the stroma to fix carbon dioxide into sugar. Both happen in the chloroplast."
     let answerPersian = "واکنش‌های نوری در تیلاکوئیدها ATP و NADPH می‌سازند. سپس چرخه کالوین در استروما از آن‌ها برای تثبیت کربن دی‌اکسید و ساختن قند استفاده می‌کند. هر دو در کلروپلاست انجام می‌شوند."
     // A PDF page 612 points wide (less 24-point margins), writing 8.5 points tall.
     let paper = CGRect(x: 24, y: 0, width: 612 - 48, height: 792)
-    let pdf = PalWritingWidth.width(asked: nil, letterHeight: 8.5, from: nil, room: paper, limit: paper.width)
-    sheet.caption(String(format: "PDF page (612 pt wide): %.0f pt, then narrower if that doesn't fit (%@)", pdf,
-                         PalWritingWidth.choices(from: pdf, letterHeight: 8.5).map { String(format: "%.0f", $0) }.joined(separator: ", ")))
+    let pdf = PalWritingWidth.width(asked: nil, letterHeight: 8.5, across: paper.width, limit: paper.width)
+    sheet.caption(String(format: "PDF page (612 pt wide): %.0f pt", pdf))
     sheet.write(answer, letterHeight: 8.5, maxWidth: pdf)
     sheet.write(answerPersian, letterHeight: 8.5, maxWidth: pdf)
-    // Starting at x = 300 on the page: to its right edge.
-    let fromMiddle = PalWritingWidth.width(asked: nil, letterHeight: 8.5, from: 300, room: paper, limit: paper.width)
-    sheet.caption(String(format: "PDF page, starting at x 300: %.0f pt, to the margin", fromMiddle))
-    sheet.write(answer, letterHeight: 8.5, maxWidth: fromMiddle)
     // A notebook page 1180 points across on screen, writing 16 points tall.
-    let view = CGRect(x: 24, y: 0, width: 1180 - 48, height: 800)
-    let notebook = PalWritingWidth.width(asked: nil, letterHeight: 16, from: nil, room: view, limit: view.width)
+    let view = CGRect(x: 32, y: 0, width: 1180 - 64, height: 800)
+    let notebook = PalWritingWidth.width(asked: nil, letterHeight: 16, across: view.width, limit: view.width)
     sheet.caption(String(format: "notebook page (1180 pt on screen): %.0f pt", notebook))
     sheet.write(answer, letterHeight: 16, maxWidth: notebook)
     sheet.write(answerPersian, letterHeight: 16, maxWidth: notebook)
     try sheet.save("6-widths")
+}
+
+// 6b. Where her notes go when nobody says where (`PalFlow`): on a page
+// with some of their notes (gray boxes), one note after another, the way
+// a teacher goes on down the page; English from the left margin of their
+// notes, Persian from the right.
+do {
+    let width: CGFloat = 1000
+    for (name, rightToLeft, notes) in [
+        ("6b-flow-english", false, ["Photosynthesis: light energy is stored as chemical energy in glucose.",
+                                     "Light reactions (thylakoid membrane): water is split, O₂ is released, and ATP and NADPH are made.",
+                                     "Calvin cycle (stroma): CO₂ is fixed by RuBisCO and reduced to sugar using that ATP and NADPH."]),
+        ("6b-flow-persian", true, ["فتوسنتز: انرژی نور به‌صورت انرژی شیمیایی در گلوکز ذخیره می‌شود.",
+                                    "واکنش‌های نوری (غشای تیلاکوئید): آب شکسته می‌شود، O₂ آزاد می‌شود و ATP و NADPH ساخته می‌شوند.",
+                                    "چرخه کالوین (استروما): CO₂ با آنزیم RuBisCO تثبیت و با همان ATP و NADPH به قند تبدیل می‌شود."]),
+    ] as [(String, Bool, [String])] {
+        let sheet = Sheet(width: width)
+        let room = CGRect(x: 32, y: 40, width: width - 64, height: 900)
+        // Their notes: a heading and a few lines, from their margin.
+        var taken = rightToLeft
+            ? [CGRect(x: width - 80 - 300, y: 60, width: 300, height: 34), CGRect(x: width - 80 - 520, y: 110, width: 520, height: 70)]
+            : [CGRect(x: 80, y: 60, width: 300, height: 34), CGRect(x: 80, y: 110, width: 520, height: 70)]
+        sheet.guides += taken
+        for note in notes {
+            let height: CGFloat = 16
+            let column = PalFlow.column(content: taken, room: room, rightToLeft: rightToLeft)
+            let maxWidth = PalWritingWidth.width(asked: nil, letterHeight: height, across: column.width, limit: room.width)
+            let size = PalInk.measure(note, letterHeight: height, maxWidth: maxWidth)
+            let area = CGSize(width: size.width + 8, height: size.height + 8)
+            let top = PalFlow.top(for: area.height, in: column, content: taken, gap: height * 0.9 + 8)
+            let x = rightToLeft ? column.maxX - area.width : column.minX
+            sheet.y = top
+            let writing = sheet.write(note, letterHeight: height, maxWidth: maxWidth, x: x)
+            taken.append(writing.bounds)
+        }
+        sheet.y = 940
+        try sheet.save(name)
+    }
 }
 
 // 7. What makes PencilKit's pen draw faint: the same line with one thing

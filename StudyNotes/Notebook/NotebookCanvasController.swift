@@ -1302,31 +1302,54 @@ extension NotebookCanvasController: PalPage {
         let style = PalInkReading.style(of: canvasView.drawing, fallbackHeight: 20 / max(canvasView.zoomScale, 0.05))
         // Never so small it's hard to read on screen.
         let height = min(max(letterHeight ?? style.letterHeight, readableLetterHeight, 6), 200)
-        // The paper in view she may write across: the screen, less a
-        // margin, and in Pages mode the sheets' column, less theirs.
-        var room = visible.insetBy(dx: 24, dy: 0)
-        var limit = max(visible.width - 48, height * PalWritingWidth.narrowest)
+        // The paper in view she may write across: the screen, less a margin
+        // (and the toolbar above and the study pal below), and in Pages
+        // mode the sheets' column, less theirs.
+        let zoom = max(canvasView.zoomScale, 0.05)
+        var room = visible.inset(by: UIEdgeInsets(top: 80 / zoom, left: 32 / zoom, bottom: 140 / zoom, right: 32 / zoom))
+        var limit = max(room.width, height * PalWritingWidth.narrowest)
         if let sheets {
             let paper = sheets.column.insetBy(dx: 24, dy: 0)
-            room = room.intersection(paper).isNull ? paper : room.intersection(paper)
+            let inView = room.intersection(paper)
+            room = inView.isNull ? CGRect(x: paper.minX, y: room.minY, width: paper.width, height: room.height) : inView
             limit = paper.width
         }
-        var maxWidth = PalWritingWidth.width(asked: asked, letterHeight: height, from: origin?.x, room: room, limit: limit)
+        func measured(_ width: CGFloat) -> CGSize {
+            let size = PalInk.measure(text, letterHeight: height, maxWidth: width)
+            return CGSize(width: size.width + 8, height: size.height + 8)
+        }
+        var maxWidth: CGFloat
         let area: CGSize
         var spot: CGPoint
         if let origin {
-            let measured = PalInk.measure(text, letterHeight: height, maxWidth: maxWidth)
-            area = CGSize(width: measured.width + 8, height: measured.height + 8)
+            // From there to the edge of the paper in view.
+            let across = origin.x >= room.minX && origin.x < room.maxX ? room.maxX - origin.x : limit
+            maxWidth = PalWritingWidth.width(asked: asked, letterHeight: height, across: across, limit: limit)
+            area = measured(maxWidth)
             spot = onPaper(CGRect(origin: origin, size: area), inset: 12).origin
+        } else if place.near == nil, place.under == nil {
+            // Like a teacher: on down the page, on the next free lines after
+            // what's there, from its margin (the right one in Persian) and
+            // across the rest of the paper.
+            let rightToLeft = place.rightToLeft || PalInk.isRightToLeft(text)
+            let taken = palInk.map(\.renderBounds) + itemFrames + palPlaced
+            let column = PalFlow.column(content: taken, room: room, rightToLeft: rightToLeft)
+            maxWidth = PalWritingWidth.width(asked: asked, letterHeight: height, across: column.width, limit: limit)
+            area = measured(maxWidth)
+            let top = PalFlow.top(for: area.height, in: column, content: taken, gap: height * 0.9 + 8)
+            let start = CGPoint(x: rightToLeft ? column.maxX - area.width : column.minX, y: top)
+            spot = freeSpot(fitting: [area], slack: 0, in: place, startingAt: start).spot
         } else {
-            // With no spot, the widest lines that find room near where it
-            // belongs (a long note wrapped wide is short, and fits under
-            // what they wrote; wrapped narrower, it fits beside it).
-            let widths = asked == nil ? PalWritingWidth.choices(from: maxWidth, letterHeight: height) : [maxWidth]
-            let areas = widths.map { width -> CGSize in
-                let size = PalInk.measure(text, letterHeight: height, maxWidth: width)
-                return CGSize(width: size.width + 8, height: size.height + 8)
+            // Beside what they circled, or under the lesson's last step: the
+            // widest lines that find room there (wrapped narrower, it fits
+            // beside something; wrapped wide, it's short and fits under).
+            var across = room.width
+            if let under = place.under {
+                across = place.rightToLeft ? under.maxX - room.minX : room.maxX - under.minX
             }
+            maxWidth = PalWritingWidth.width(asked: asked, letterHeight: height, across: across, limit: limit)
+            let widths = asked == nil ? PalWritingWidth.choices(from: maxWidth, letterHeight: height) : [maxWidth]
+            let areas = widths.map(measured)
             let chosen = freeSpot(fitting: areas, slack: height * 6, in: place)
             maxWidth = widths[chosen.index]
             area = areas[chosen.index]
@@ -1469,8 +1492,9 @@ extension NotebookCanvasController: PalPage {
 
     /// A free spot for one of `sizes` (the same thing laid out wider or
     /// narrower, widest first): the widest that fits about as near where
-    /// it belongs as any, within `slack` points (`PalSpot.widest`).
-    private func freeSpot(fitting sizes: [CGSize], slack: CGFloat, in place: PalPlace) -> (spot: CGPoint, index: Int) {
+    /// it belongs as any, within `slack` points (`PalSpot.widest`). From
+    /// `start` when it's given (`PalFlow`), on screen or off.
+    private func freeSpot(fitting sizes: [CGSize], slack: CGFloat, in place: PalPlace, startingAt start: CGPoint? = nil) -> (spot: CGPoint, index: Int) {
         let near = place.near
         if near != palPlacedNear {
             palPlacedNear = near
@@ -1481,15 +1505,16 @@ extension NotebookCanvasController: PalPage {
         taken += itemFrames
         taken += palPlaced
         func preferred(_ size: CGSize) -> CGPoint {
-            place.preferredSpot(for: size, besideGap: 20)
+            start ?? place.preferredSpot(for: size, besideGap: 20)
                 ?? CGPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2)
         }
         var allowed: ((CGRect) -> Bool)?
         if let sheets {
             allowed = { sheets.isOnOneSheet($0, inset: 12) }
         }
-        // A lesson goes on down the page, and the view follows it.
-        let prefersScreen = place.under == nil
+        // A lesson, and writing that goes on down the page, can go below the
+        // screen: the view follows it.
+        let prefersScreen = place.under == nil && start == nil
         var index = sizes.count - 1
         var spot: CGPoint
         if let found = PalSpot.widest(of: sizes, preferred: preferred, visible: visible, taken: taken, slack: slack,

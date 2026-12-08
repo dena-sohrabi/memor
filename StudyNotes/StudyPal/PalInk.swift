@@ -39,7 +39,7 @@ nonisolated enum PalInk {
 
     /// Writes `text` by hand, with the top-left of its ink at `origin` (page points, y grows down): the first line's baseline sits as far below `origin` as its tallest letter reaches.
     /// `letterHeight` is the height of a capital letter (x-height ≈ 0.6 of it; a Persian alef is as tall as a capital). Lines wrap at word boundaries within `maxWidth` (nil = no wrapping); "\n" starts a new line. Line spacing ≈ 1.8 × letterHeight (1.95 with Persian), so tails and the capitals under them don't touch.
-    /// Persian is written right to left with its letters joined: a paragraph that starts in Persian starts on the right, and its lines line up on the right edge of the writing.
+    /// Persian is written right to left with its letters joined: a paragraph that's mostly Persian (even one that opens with an English term) starts on the right, and its lines line up on the right edge of the writing.
     /// The letters are traced from a handwriting font when the iPad has one, with drawn letters for anything it lacks; `penWidth` is kept near the font's own line for the size. `seed` makes the natural wobble repeatable.
     static func handwriting(_ text: String, origin: CGPoint, letterHeight: CGFloat, maxWidth: CGFloat?, color: UIColor, penWidth: CGFloat, seed: UInt64 = 1) -> Writing {
         let empty = Writing(strokes: [], bounds: CGRect(origin: origin, size: .zero))
@@ -258,16 +258,18 @@ nonisolated enum PalInk {
 
     /// Splits the text into lines, wrapping between words (and inside a word
     /// only when it's too long for a line by itself). Widths are in
-    /// capital-letter heights. A paragraph that starts in Persian is
+    /// capital-letter heights. A paragraph that's mostly Persian is
     /// written right to left; English words in it, Persian words in an
     /// English paragraph, numbers, and the signs and brackets between them
     /// go where the Unicode bidirectional algorithm puts them
     /// (`bidiLevels`), the way typed text shows them.
     private static func layout(_ text: String, maxWidth: CGFloat) -> [TextLine] {
         var lines: [TextLine] = []
+        // A line of only numbers or signs goes the way the rest does.
+        let whole = isRightToLeft(text)
         for paragraph in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             let characters = Array(paragraph)
-            let base = isRightToLeft(paragraph) ? 1 : 0
+            let base = (direction(of: paragraph) ?? whole) ? 1 : 0
             let levels = bidiLevels(characters, base: base)
             // The line so far, as read.
             var segments: [Segment] = []
@@ -510,12 +512,36 @@ nonisolated enum PalInk {
         }
     }
 
-    /// Whether some writing reads right to left: its first letter is Persian.
+    /// Whether some writing reads right to left: it's mostly Persian
+    /// (`direction(of:)`).
     static func isRightToLeft<S: Sequence>(_ text: S) -> Bool where S.Element == Character {
-        for character in text where character.isLetter || isArabicScript(character) {
-            return isArabicScript(character)
+        direction(of: text) ?? false
+    }
+
+    /// Which way some writing reads: right to left (true) when more of its
+    /// words are Persian than English, so "ATP در میتوکندری ساخته می‌شود"
+    /// is a Persian sentence and starts on the right, and left to right
+    /// when fewer; with as many of each, the way its first word goes. Nil
+    /// when it has no words, only numbers and signs.
+    static func direction<S: Sequence>(of text: S) -> Bool? where S.Element == Character {
+        var persian = 0, other = 0
+        var first: Bool?
+        // The script of the word being read, or nil between words.
+        var word: Bool?
+        for character in text {
+            guard character.isLetter else {
+                // A joiner or non-joiner (می‌شود) stays inside its word.
+                if !character.unicodeScalars.allSatisfy({ $0.value == 0x200C || $0.value == 0x200D }) { word = nil }
+                continue
+            }
+            let isPersian = isArabicScript(character)
+            if word != isPersian {
+                if isPersian { persian += 1 } else { other += 1 }
+                if first == nil { first = isPersian }
+            }
+            word = isPersian
         }
-        return false
+        return persian == other ? first : persian > other
     }
 
     /// The shapes for part of a word at one bidi level. Persian is traced

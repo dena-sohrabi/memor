@@ -43,8 +43,11 @@ struct PalPlace {
     /// In a lesson, what she put on the page just before: this goes on the
     /// next line under it, lined up with it, the way notes go down a board.
     var under: CGRect?
-    /// With `under`: lined up on its right edge (Persian), not its left.
-    var alignsRight = false
+    /// What goes there reads right to left (Persian, or a lesson in
+    /// Persian): under something it lines up on the right edge, beside
+    /// something it goes on the left, where Persian reads on to, and in
+    /// free space it starts from the right margin.
+    var rightToLeft = false
 
     /// Where a free spot search starts for something of `size`: under what
     /// she just wrote in a lesson, or beside what was circled. Nil for the
@@ -52,9 +55,9 @@ struct PalPlace {
     func preferredSpot(for size: CGSize, besideGap: CGFloat) -> CGPoint? {
         if let under {
             // Just clear of the space kept around what's already there.
-            return CGPoint(x: alignsRight ? under.maxX - size.width : under.minX, y: under.maxY + 18)
+            return CGPoint(x: rightToLeft ? under.maxX - size.width : under.minX, y: under.maxY + 18)
         }
-        return near.map { CGPoint(x: $0.maxX + besideGap, y: $0.minY) }
+        return near.map { CGPoint(x: rightToLeft ? $0.minX - besideGap - size.width : $0.maxX + besideGap, y: $0.minY) }
     }
 }
 

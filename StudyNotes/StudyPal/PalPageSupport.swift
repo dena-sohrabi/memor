@@ -672,25 +672,23 @@ enum PalSpot {
 
 /// How wide a line of the study pal's handwriting may run before it wraps.
 enum PalWritingWidth {
-    /// About as long as a comfortable line of handwriting (some 80
-    /// letters), in capital-letter heights.
-    static let comfortable: CGFloat = 45
+    /// The longest a line gets, in capital-letter heights (some 160
+    /// letters): only a very wide, zoomed-out page is wider than this.
+    static let longest: CGFloat = 90
     /// The fewest capital-letter heights a line gets on its own.
     static let narrowest: CGFloat = 8
 
     /// The wrapping width, in page points, for writing `letterHeight`
-    /// tall within `room` (the paper she may write on, in view). Asked
-    /// for (`asked`), it's kept between a few letters and the page
-    /// (`limit`). Starting at `x`, it runs to the room's right edge; with
-    /// no spot yet, across the room. Either way no longer than a
-    /// comfortable line.
-    static func width(asked: CGFloat?, letterHeight: CGFloat, from x: CGFloat?, room: CGRect, limit: CGFloat) -> CGFloat {
+    /// tall with `across` points of room for it (from where it starts to
+    /// the edge of the paper in view). It uses all of that room, the way
+    /// a teacher writes across the board. Asked for (`asked`), it's kept
+    /// between a few letters and the page (`limit`).
+    static func width(asked: CGFloat?, letterHeight: CGFloat, across: CGFloat, limit: CGFloat) -> CGFloat {
         let least = letterHeight * narrowest
         if let asked, asked.isFinite, asked > 0 {
             return max(min(asked, limit), min(letterHeight * 4, limit))
         }
-        let across = x.map { room.maxX - $0 } ?? room.width
-        return min(max(min(across, letterHeight * comfortable), least), max(limit, least))
+        return min(max(min(across, letterHeight * longest), least), max(limit, least))
     }
 
     /// Widths to try for writing with no spot yet, widest first: the full
@@ -704,5 +702,61 @@ enum PalWritingWidth {
             widths.append(width)
         }
         return widths
+    }
+}
+
+/// Where the study pal writes when nobody says where: the way a teacher
+/// goes on down the page, on the next free lines after what's there, lined
+/// up with its margin (the right one for Persian), and across the rest of
+/// the paper.
+enum PalFlow {
+    /// The column to write in, within `room` (the paper in view): from the
+    /// left edge of what's on it in view (`content`) to the room's right
+    /// edge, or for Persian from the right edge of what's there to the
+    /// room's left. Empty paper: the whole room. A margin further in than a
+    /// third of the room (a picture off to one side) doesn't count.
+    static func column(content: [CGRect], room: CGRect, rightToLeft: Bool) -> CGRect {
+        let inView = content.filter { !$0.isNull && !$0.isEmpty && $0.intersects(room) }
+        if rightToLeft {
+            let edge = inView.map(\.maxX).filter { $0 >= room.maxX - room.width / 3 }.max().map { min($0, room.maxX) } ?? room.maxX
+            return CGRect(x: room.minX, y: room.minY, width: edge - room.minX, height: room.height)
+        }
+        let edge = inView.map(\.minX).filter { $0 <= room.minX + room.width / 3 }.min().map { max($0, room.minX) } ?? room.minX
+        return CGRect(x: edge, y: room.minY, width: room.maxX - edge, height: room.height)
+    }
+
+    /// The top of the first free lines `height` tall across `column`, with
+    /// `gap` kept from what's above and below: just after the lowest thing
+    /// in view when it fits there before the bottom of the view, else the
+    /// first gap in view that's tall enough, else after everything below
+    /// (the view follows her writing there).
+    static func top(for height: CGFloat, in column: CGRect, content: [CGRect], gap: CGFloat) -> CGFloat {
+        let across = content.filter { !$0.isNull && !$0.isEmpty && $0.maxX > column.minX && $0.minX < column.maxX }
+        let inView = across.filter { $0.maxY > column.minY && $0.minY < column.maxY }.sorted { $0.minY < $1.minY }
+        func isFree(_ y: CGFloat) -> Bool {
+            !across.contains { $0.minY < y + height + gap && $0.maxY + gap > y }
+        }
+        guard let lowest = inView.map(\.maxY).max() else {
+            return isFree(column.minY) ? column.minY : below(column.minY, across: across, height: height, gap: gap)
+        }
+        let after = lowest + gap
+        if after + height <= column.maxY, isFree(after) { return after }
+        var y = column.minY
+        for rect in inView {
+            if rect.minY - gap >= y + height { return y }
+            y = max(y, rect.maxY + gap)
+        }
+        return below(after, across: across, height: height, gap: gap)
+    }
+
+    /// The first y from `start` down with nothing in `content` across the
+    /// `height` under it.
+    private static func below(_ start: CGFloat, across content: [CGRect], height: CGFloat, gap: CGFloat) -> CGFloat {
+        var y = start
+        for rect in content.sorted(by: { $0.minY < $1.minY }) where rect.maxY + gap > y {
+            if rect.minY >= y + height + gap { break }
+            y = rect.maxY + gap
+        }
+        return y
     }
 }

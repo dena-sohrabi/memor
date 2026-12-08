@@ -1293,8 +1293,9 @@ extension PDFReaderController: PalPage {
 
     /// A free spot for one of `sizes` (the same thing laid out wider or
     /// narrower, widest first): the widest that fits about as near where
-    /// it belongs as any, within `slack` points (`PalSpot.widest`).
-    private func freeSpot(fitting sizes: [CGSize], slack: CGFloat, on index: Int, in place: PalPlace) -> (spot: CGPoint, index: Int) {
+    /// it belongs as any, within `slack` points (`PalSpot.widest`). From
+    /// `start` when it's given (`PalFlow`).
+    private func freeSpot(fitting sizes: [CGSize], slack: CGFloat, on index: Int, in place: PalPlace, startingAt start: CGPoint? = nil) -> (spot: CGPoint, index: Int) {
         let near = place.near
         if near != palPlacedNear {
             palPlacedNear = near
@@ -1310,11 +1311,11 @@ extension PDFReaderController: PalPage {
         // goes on down the page, and the view follows it.
         let visible = visibleArea(on: index)
         func preferred(_ size: CGSize) -> CGPoint {
-            place.preferredSpot(for: size, besideGap: 12)
+            start ?? place.preferredSpot(for: size, besideGap: 12)
                 ?? visible.map { CGPoint(x: max($0.minX + 24, 40), y: max($0.minY + 24, 60)) }
                 ?? CGPoint(x: 40, y: 60)
         }
-        let prefersScreen = place.under == nil
+        let prefersScreen = place.under == nil && start == nil
         var chosen = sizes.count - 1
         let spot: CGPoint
         if let found = PalSpot.widest(of: sizes, preferred: preferred, visible: visible ?? page, taken: taken, slack: slack,
@@ -1431,18 +1432,25 @@ extension PDFReaderController: PalPage {
         } else {
             // Never so small it's hard to read on screen.
             height = min(max(height, readableLetterHeight), 80)
-            // The page less its margins, and of that the part in view when
-            // there's room there.
+            // The page less its margins, and of that the part in view (clear
+            // of the toolbar and the study pal) when there's room there.
             let paper = CGRect(origin: .zero, size: page).insetBy(dx: min(24, page.width * 0.05), dy: 0)
+            let scale = max(pdfView.scaleFactor, 0.05)
             var room = paper
-            if let visible = visibleArea(on: index)?.intersection(paper), !visible.isNull, visible.width >= height * 16 {
+            if let visible = visibleArea(on: index)?.inset(by: UIEdgeInsets(top: 60 / scale, left: 0, bottom: 120 / scale, right: 0)).intersection(paper),
+               !visible.isNull, visible.width >= height * 16, visible.height >= height * 3 {
                 room = visible
             }
             if let x = origin?.x, x < room.minX || x >= room.maxX { room = paper }
-            let width = PalWritingWidth.width(asked: asked, letterHeight: height, from: origin?.x, room: room, limit: paper.width)
-            if let origin {
+            let rightToLeft = place.rightToLeft || PalInk.isRightToLeft(text)
+            func measured(_ width: CGFloat) -> CGSize {
                 let size = PalInk.measure(text, letterHeight: height, maxWidth: width)
-                let area = CGSize(width: size.width + 6, height: size.height + 6)
+                return CGSize(width: size.width + 6, height: size.height + 6)
+            }
+            if let origin {
+                // From there to the edge of the page in view.
+                let width = PalWritingWidth.width(asked: asked, letterHeight: height, across: room.maxX - origin.x, limit: paper.width)
+                let area = measured(width)
                 // A spot she picked can land on the print or on writing:
                 // the nearest clear one instead.
                 let wanted = CGRect(origin: origin, size: area)
@@ -1451,17 +1459,43 @@ extension PDFReaderController: PalPage {
                 spot = clamped(clearance.clearSpot(for: wanted, step: height * 0.5, rings: 10, margin: -2).origin, size: area, on: index)
                 maxWidth = width
             } else {
-                // The widest lines that find room near where it belongs: a
-                // book's free space is mostly wide gaps between paragraphs
-                // and at the top and bottom, and narrow margins.
-                let widths = asked == nil ? PalWritingWidth.choices(from: width, letterHeight: height) : [width]
-                let areas = widths.map { width -> CGSize in
-                    let size = PalInk.measure(text, letterHeight: height, maxWidth: width)
-                    return CGSize(width: size.width + 6, height: size.height + 6)
+                var flowed: (spot: CGPoint, width: CGFloat)?
+                if place.near == nil, place.under == nil {
+                    // Like a teacher: on the next free lines after the print
+                    // in view, lined up with the book's text (on the right
+                    // in Persian), across the rest of the page.
+                    let taken = printAndItems(on: index) + palInk(on: index).map(\.renderBounds)
+                        + palPlaced.filter { $0.pageIndex == index }.map { $0.frame }
+                    let column = PalFlow.column(content: taken, room: room, rightToLeft: rightToLeft)
+                    let width = PalWritingWidth.width(asked: asked, letterHeight: height, across: column.width, limit: paper.width)
+                    let area = measured(width)
+                    let top = PalFlow.top(for: area.height, in: column, content: taken, gap: height * 0.8 + 6)
+                    // Only in view and on the page: on a page full of print
+                    // the room is in its margins instead (below).
+                    if top + area.height <= min(room.maxY, page.height - 8) {
+                        let start = CGPoint(x: rightToLeft ? column.maxX - area.width : column.minX, y: top)
+                        flowed = (freeSpot(fitting: [area], slack: 0, on: index, in: place, startingAt: start).spot, width)
+                    }
                 }
-                let chosen = freeSpot(fitting: areas, slack: height * 6, on: index, in: place)
-                spot = chosen.spot
-                maxWidth = widths[chosen.index]
+                if let flowed {
+                    spot = flowed.spot
+                    maxWidth = flowed.width
+                } else {
+                    // The widest lines that find room near where it belongs:
+                    // a book's free space is mostly wide gaps between
+                    // paragraphs and at the top and bottom, and narrow
+                    // margins.
+                    var across = room.width
+                    if let under = place.under {
+                        across = rightToLeft ? under.maxX - room.minX : room.maxX - under.minX
+                    }
+                    let width = PalWritingWidth.width(asked: asked, letterHeight: height, across: across, limit: paper.width)
+                    let widths = asked == nil ? PalWritingWidth.choices(from: width, letterHeight: height) : [width]
+                    let areas = widths.map(measured)
+                    let chosen = freeSpot(fitting: areas, slack: height * 6, on: index, in: place)
+                    spot = chosen.spot
+                    maxWidth = widths[chosen.index]
+                }
             }
         }
         let writing = PalInk.handwriting(

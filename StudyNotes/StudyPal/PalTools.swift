@@ -47,12 +47,13 @@ enum PalTools {
         /// Shows options and waits for the pick.
         let offerChoices: (_ question: String, _ options: [PalChoice.Option]) async -> String
         /// In a lesson (`PalLesson`): what it put on the page just before,
-        /// for this to go on the next line under it, lined up on its left
-        /// (or right, with `alignsRight`)…
+        /// for this to go on the next line under it…
         var under: CGRect?
-        var alignsRight = false
-        /// …or to the right of it.
+        /// …or beside it.
         var beside: CGRect?
+        /// The lesson's in Persian, or this is Persian: it goes from the
+        /// right (`PalPlace.rightToLeft`).
+        var rightToLeft = false
     }
 
     /// What a tool did, for her: text, or text and pictures.
@@ -394,7 +395,7 @@ enum PalTools {
         guard let page = pageWithItems(name, input) ?? openPage(for: input) else {
             return .text(input["page"] is String ? "No open page is called that. The open pages are listed with their names at the top of the message." : "No notebook page or PDF is open right now.", isError: true)
         }
-        let place = placement(for: input, on: page, context: context)
+        let place = placement(for: name, input, on: page, context: context)
         let outcome = runOnPage(name, input, page: page, place: place)
         // The view follows what she's writing, so they can watch it: when
         // her pen gets to it.
@@ -657,7 +658,7 @@ enum PalTools {
         guard let target = openPage(for: input), target.canAddImages else { return .text("No open notebook page or PDF to put the picture on.", isError: true) }
         guard let link = string(input["image_url"]), let url = URL(string: link) else { return .text("`image_url` must be a link.", isError: true) }
         let pageID = target.palPageID
-        let place = placement(for: input, on: target, context: context)
+        let place = placement(for: "picture", input, on: target, context: context)
         do {
             let data = try await pictureData("add_image_from_web", input: input) { try await ImageDownloader.fetch(url) }
             let prepared = await Task.detached(priority: .userInitiated) { ImageImport.prepare(data, trimmingClearEdges: true) }.value
@@ -681,7 +682,7 @@ enum PalTools {
         guard let target = openPage(for: input), target.canAddImages else { return .text("No open notebook page or PDF to put the picture on.", isError: true) }
         guard let prompt = string(input["prompt"]), !prompt.isEmpty else { return .text("`prompt` must say what to draw.", isError: true) }
         let pageID = target.palPageID
-        let place = placement(for: input, on: target, context: context)
+        let place = placement(for: "picture", input, on: target, context: context)
         let transparent = input["transparent_background"] as? Bool ?? false
         do {
             let data = try await pictureData("draw_picture", input: input) {
@@ -774,7 +775,7 @@ enum PalTools {
         }
         let region = CGRect(x: x, y: y, width: width, height: height)
         let pageID = target.palPageID
-        let place = placement(for: input, on: target, context: context)
+        let place = placement(for: "picture", input, on: target, context: context)
         let rendered = await Task.detached(priority: .userInitiated) {
             renderClip(of: PDFFiles.localURL(id: source.id, fileName: source.fileName), pageIndex: pageNumber - 1, area: region)
         }.value
@@ -957,7 +958,7 @@ enum PalTools {
     /// Which PDF page, and what to put things beside: what they circled,
     /// when it's on this page. In a lesson, under (or beside) what it put
     /// on the page just before.
-    private static func placement(for input: [String: Any], on page: PalPage, context: Context) -> PalPlace {
+    private static func placement(for name: String, _ input: [String: Any], on page: PalPage, context: Context) -> PalPlace {
         let circle = context.circle?.pageID == page.palPageID ? context.circle : nil
         var pageIndex = number(input["pdf_page"]).map { Int($0) - 1 }
         if pageIndex == nil { pageIndex = circle?.pageIndex }
@@ -966,11 +967,13 @@ enum PalTools {
         if pageIndex == nil, page.palKind == .pdf { pageIndex = page.palPageInView }
         let isSamePage = page.palKind == .notebook || circle?.pageIndex == pageIndex
         var place = PalPlace(pageIndex: page.palKind == .pdf ? pageIndex : nil, near: isSamePage ? circle?.rect : nil)
+        // Persian writing starts on the right.
+        place.rightToLeft = context.rightToLeft
+            || (["write_by_hand", "add_note"].contains(name) && PalInk.isRightToLeft(string(input["text"]) ?? ""))
         if let beside = context.beside {
             place.near = beside
         } else if let under = context.under {
             place.under = under
-            place.alignsRight = context.alignsRight
         }
         return place
     }
