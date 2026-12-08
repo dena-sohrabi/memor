@@ -156,19 +156,27 @@ enum DemoSeeder {
         @discardableResult
         mutating func write(_ text: String, x: CGFloat, y: CGFloat, size: CGFloat = 26, width: CGFloat? = nil, color: UIColor = DemoSeeder.ink, pen: CGFloat = 2.6) -> CGRect {
             seed &+= 7
-            let writing = PalInk.handwriting(text, origin: Self.point(x, y), letterHeight: size, maxWidth: width, color: color, penWidth: pen, seed: seed)
+            let writing = PalInk.handwriting(text, origin: Self.point(x, y), letterHeight: size, maxWidth: width, color: color, penWidth: Self.drawn(pen), seed: seed)
             strokes += writing.strokes
             return writing.bounds.offsetBy(dx: -Self.origin.x, dy: -Self.origin.y)
         }
 
         mutating func mark(_ kind: PalInk.Mark, around rect: CGRect, to: CGPoint? = nil, color: UIColor = DemoSeeder.ink, pen: CGFloat = 2.6) {
             seed &+= 7
-            strokes += PalInk.mark(kind, around: rect.offsetBy(dx: Self.origin.x, dy: Self.origin.y), to: to.map { Self.point($0.x, $0.y) }, color: color, penWidth: pen, seed: seed)
+            strokes += PalInk.mark(kind, around: rect.offsetBy(dx: Self.origin.x, dy: Self.origin.y), to: to.map { Self.point($0.x, $0.y) }, color: color, penWidth: Self.drawn(pen), seed: seed)
         }
 
         mutating func sketch(_ paths: [String], in rect: CGRect, color: UIColor = DemoSeeder.ink, pen: CGFloat = 2.6) {
             seed &+= 7
-            strokes += PalInk.sketch(paths, in: rect.offsetBy(dx: Self.origin.x, dy: Self.origin.y), color: color, penWidth: pen, seed: seed).strokes
+            strokes += PalInk.sketch(paths, in: rect.offsetBy(dx: Self.origin.x, dy: Self.origin.y), color: color, penWidth: Self.drawn(pen), seed: seed).strokes
+        }
+
+        /// The pens here were picked by eye as PencilKit point sizes, which
+        /// draw a line 2 × size − 4 wide (`PalInk.pointSize(drawing:)`):
+        /// the width each one drew, so the pages look as they did, but
+        /// never so fine it vanishes.
+        static func drawn(_ pen: CGFloat) -> CGFloat {
+            max(pen * 2 - 4, 1.2)
         }
 
         mutating func type(_ text: NSAttributedString, x: CGFloat, y: CGFloat, width: CGFloat) {
@@ -422,13 +430,13 @@ enum DemoSeeder {
             highlight("ATP and NADPH", page: 3, color: .yellow, in: lecture, context: context)
             highlight("fixes CO", page: 4, color: .pink, in: lecture, context: context)
 
-            let note = PalInk.handwriting("on the quiz!", origin: CGPoint(x: 700, y: 420), letterHeight: 30, maxWidth: nil, color: red, penWidth: 2.6, seed: 41)
+            let note = PalInk.handwriting("on the quiz!", origin: CGPoint(x: 700, y: 420), letterHeight: 30, maxWidth: nil, color: red, penWidth: Page.drawn(2.6), seed: 41)
             var strokes = note.strokes
-            strokes += PalInk.mark(.arrow, around: note.bounds, to: CGPoint(x: 560, y: 360), color: red, penWidth: 2.4, seed: 42)
+            strokes += PalInk.mark(.arrow, around: note.bounds, to: CGPoint(x: 560, y: 360), color: red, penWidth: Page.drawn(2.4), seed: 42)
             addInk(strokes, page: 1, to: lecture, context: context)
 
-            var diagram = PalInk.mark(.circle, around: CGRect(x: 560, y: 540, width: 200, height: 56), to: nil, color: blue, penWidth: 2.6, seed: 43)
-            diagram += PalInk.handwriting("where the Calvin cycle runs", origin: CGPoint(x: 620, y: 630), letterHeight: 24, maxWidth: 360, color: blue, penWidth: 2.4, seed: 44).strokes
+            var diagram = PalInk.mark(.circle, around: CGRect(x: 560, y: 540, width: 200, height: 56), to: nil, color: blue, penWidth: Page.drawn(2.6), seed: 43)
+            diagram += PalInk.handwriting("where the Calvin cycle runs", origin: CGPoint(x: 620, y: 630), letterHeight: 24, maxWidth: 360, color: blue, penWidth: Page.drawn(2.4), seed: 44).strokes
             addInk(diagram, page: 2, to: lecture, context: context)
 
             let box = TextBox(x: 620, y: 520, width: 330, pageIndex: 3)

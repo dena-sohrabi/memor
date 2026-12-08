@@ -128,6 +128,7 @@ enum PalTools {
                       "above_text": ["type": ["string", "null"], "description": "PDF only: a word or two of the PDF's text, exactly as on the page, to write just above, centered over them. Null otherwise."],
                       "below_text": ["type": ["string", "null"], "description": "PDF only: a word or two of the PDF's text, exactly as on the page, to write just below, centered under them. Null otherwise."],
                       "letter_height": ["type": ["number", "null"], "description": "Height of a capital letter, in page points. Null to match their handwriting."],
+                      "max_width": ["type": ["number", "null"], "description": "How wide a line may get before it wraps, in page points: to fit a column or the space beside something. Null to write as wide as there's room for (from x to the edge of the page or the view, up to a comfortable line)."],
                       "bold": ["type": "boolean", "description": "A slightly thicker pen, for a heading or the one key word. Everything else in your usual pen: it's already clear, and too much bold looks heavy. If they find your writing hard to read, write it bigger (letter_height) rather than bold."],
                       "color": color]),
             function("add_note",
@@ -463,6 +464,7 @@ enum PalTools {
                 at: point(input["x"], input["y"]),
                 anchor: anchor,
                 letterHeight: number(input["letter_height"]).map { CGFloat($0) },
+                maxWidth: number(input["max_width"]).map { CGFloat($0) },
                 bold: input["bold"] as? Bool ?? false,
                 color: PalColor.parse(string(input["color"])),
                 in: place

@@ -145,13 +145,28 @@ nonisolated enum PalGlyphTracer {
     }
 
     /// Traces a whole word, shaped the way the font writes it (letters
-    /// joined, right to left, brackets mirrored), into pen strokes written
-    /// from right to left. Nil when it has no ink or is too long to trace.
-    static func traceWord(_ word: String, in font: ScriptFont) -> Letter? {
-        let ctFont = CTFontCreateWithName(font.name as CFString, fontSize, nil)
-        let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: word, attributes: [fontKey: ctFont]))
-        let scale = capPixels / font.unit
+    /// joined, brackets mirrored), into pen strokes written from right to
+    /// left. `rightToLeft` is the way it's read: right to left for Persian
+    /// (and the signs around it), left to right for a number. Nil when it
+    /// has no ink or is too long to trace.
+    static func traceWord(_ word: String, in font: ScriptFont, rightToLeft: Bool = true) -> Letter? {
+        traceWord(word, in: CTFontCreateWithName(font.name as CFString, fontSize, nil), unit: font.unit, rightToLeft: rightToLeft)
+    }
+
+    /// The same, with the font already open at `fontSize`; `unit` is how
+    /// tall its alef stands.
+    static func traceWord(_ word: String, in ctFont: CTFont, unit: CGFloat, rightToLeft: Bool = true) -> Letter? {
+        var direction: CTWritingDirection = rightToLeft ? .rightToLeft : .leftToRight
+        let style = withUnsafeBytes(of: &direction) { bytes in
+            var setting = CTParagraphStyleSetting(spec: .baseWritingDirection, valueSize: bytes.count, value: bytes.baseAddress!)
+            return CTParagraphStyleCreate(&setting, 1)
+        }
+        let attributes: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): ctFont,
+            NSAttributedString.Key(kCTParagraphStyleAttributeName as String): style,
+        ]
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: word, attributes: attributes))
+        let scale = capPixels / unit
         let outline = CGMutablePath()
         for run in (CTLineGetGlyphRuns(line) as? [CTRun]) ?? [] {
             let count = CTRunGetGlyphCount(run)
@@ -170,7 +185,7 @@ nonisolated enum PalGlyphTracer {
         }
         guard !outline.isEmpty else { return nil }
         let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-        return trace(outline, advance: width / font.unit, maxStrokes: 24 + word.count * 6, maxSize: 40, rightToLeft: true)
+        return trace(outline, advance: width / unit, maxStrokes: 24 + word.count * 6, maxSize: 40, rightToLeft: true)
     }
 
     /// The font's glyph for one character, or nil if it doesn't have one.

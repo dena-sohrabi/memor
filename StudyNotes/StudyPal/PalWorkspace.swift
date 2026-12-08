@@ -133,9 +133,10 @@ protocol PalPage: AnyObject {
     /// nil for the usual size. Returns its id and where it went.
     func palAddImage(_ image: PreparedImage, at origin: CGPoint?, width: CGFloat?, in place: PalPlace) -> (id: UUID, frame: CGRect)?
     /// Writes by hand, in bolder ink when `bold`: at `origin`, tucked in
-    /// at `anchor` (PDF pages), or in free space. Returns what happened,
-    /// for her.
-    func palWrite(_ text: String, at origin: CGPoint?, anchor: PalWriteAnchor?, letterHeight: CGFloat?, bold: Bool, color: UIColor?, in place: PalPlace) -> (result: String, isError: Bool)
+    /// at `anchor` (PDF pages), or in free space. Lines wrap at `maxWidth`
+    /// page points, or (nil) as wide as there's room for (`PalWritingWidth`).
+    /// Returns what happened, for her.
+    func palWrite(_ text: String, at origin: CGPoint?, anchor: PalWriteAnchor?, letterHeight: CGFloat?, maxWidth: CGFloat?, bold: Bool, color: UIColor?, in place: PalPlace) -> (result: String, isError: Bool)
     /// Draws a mark (a circle, underline, arrow…) on the page: around
     /// `rect`, or on a PDF around `target` (some of its words, or one of
     /// its lines), fitted to where the print really is. Returns what

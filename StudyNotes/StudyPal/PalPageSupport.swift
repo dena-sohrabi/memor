@@ -308,7 +308,8 @@ enum PalInkReading {
         for stroke in recent {
             let key = colorKey(stroke.ink.color)
             colors[key] = (stroke.ink.color, (colors[key]?.count ?? 0) + 1)
-            if let point = stroke.path.first { widths.append(point.size.width) }
+            // Stored as PencilKit point sizes: the width it draws is what counts.
+            if let point = stroke.path.first { widths.append(PalInk.drawnWidth(ofPointSize: point.size.width, ink: stroke.ink.inkType)) }
         }
         var color = colors.values.max { $0.count < $1.count }?.color ?? .black
         // A pale pen would be hard to read.
@@ -317,30 +318,35 @@ enum PalInkReading {
         // A line's box runs from the tallest letter to the lowest tail;
         // a capital letter is about two thirds of it.
         let letterHeight = heights.isEmpty ? fallbackHeight : heights[heights.count / 2] * 0.62
-        let penWidth = widths.isEmpty ? 2.4 : widths.sorted()[widths.count / 2]
+        let penWidth = widths.isEmpty ? 1.8 : widths.sorted()[widths.count / 2]
         return Style(
             letterHeight: min(max(letterHeight, 10), 80),
             color: color,
-            penWidth: min(max(penWidth, 1.2), 8)
+            penWidth: min(max(penWidth, 0.6), 8)
         )
     }
 
-    /// How thick her pen is for writing `letterHeight` tall: a good fine
-    /// pen, the same weight every time (about a ninth of the letters'
-    /// height), leaning a little toward theirs. Never so thin it's faint,
-    /// never under about a point however small the writing (small writing
-    /// tucked between a book's lines is where it fades most), and never so
-    /// heavy it looks like marker. Bold is a third thicker: a heading, or
-    /// the one word that matters.
-    static func penWidth(_ style: Style, letterHeight: CGFloat, bold: Bool) -> CGFloat {
+    /// How thick her pen is for writing `letterHeight` tall, as the line it
+    /// draws: a fine pen, about a thirteenth of the letters' height (2
+    /// points on 24-point letters), leaning a little toward theirs, the same
+    /// weight every time. Never thinner than `minimum` (what reads easily
+    /// on screen at this zoom: small writing, tucked between a book's
+    /// lines or beside a small picture, is where it faded away), up to a
+    /// fifth of the letters, where it would start to clot. Bold is a third
+    /// thicker: a heading, or the one word that matters.
+    static func penWidth(_ style: Style, letterHeight: CGFloat, bold: Bool, minimum: CGFloat = 1.2) -> CGFloat {
         // Theirs, for writing this size, pulled most of the way to her own
         // weight, so a thick or fine pen of theirs doesn't make hers
         // heavy one day and faint the next.
         let theirs = style.penWidth * letterHeight / max(style.letterHeight, 1)
-        let usual = letterHeight * 0.11
-        let pen = min(max(usual + (theirs - usual) * 0.25, letterHeight * 0.095), letterHeight * 0.13)
-        guard bold else { return max(pen, 1) }
-        return max(min(pen * 1.35, letterHeight * 0.165), 1.25)
+        let usual = letterHeight * 0.075
+        var pen = min(max(usual + (theirs - usual) * 0.25, letterHeight * 0.062), letterHeight * 0.085)
+        var least = minimum
+        if bold {
+            pen = min(pen * 1.35, letterHeight * 0.13)
+            least *= 1.25
+        }
+        return max(pen, min(least, letterHeight * 0.2))
     }
 
     /// The lightest her ink may be (see `lightness`): about as light as a
@@ -395,7 +401,7 @@ extension PalInk.Sketch {
             .insetBy(dx: -letterHeight * 12, dy: -letterHeight * 8)
         let clearance = PalClearance(strokes: strokes, boxes: boxes, near: area)
         return labelled(labels, letterHeight: letterHeight, smallest: readable * 0.85, color: PalInkReading.readable(color), penWidth: {
-            PalInkReading.penWidth(style, letterHeight: $0, bold: false)
+            PalInkReading.penWidth(style, letterHeight: $0, bold: false, minimum: readable * 0.11)
         }, clearance: clearance)
     }
 }
@@ -608,6 +614,14 @@ enum PalSpot {
     /// in Pages mode). With `prefersScreen` off (a lesson going down the
     /// page, which the view follows), a spot off screen is as good as one on it.
     static func find(for size: CGSize, preferred: CGPoint, visible: CGRect, taken: [CGRect], below fallbackY: CGFloat, prefersScreen: Bool = true, allowed: ((CGRect) -> Bool)? = nil) -> CGPoint {
+        search(for: size, preferred: preferred, visible: visible, taken: taken, prefersScreen: prefersScreen, allowed: allowed)?.origin
+            ?? CGPoint(x: preferred.x, y: fallbackY + 40)
+    }
+
+    /// The clear spot `find` would pick, with how far it is from the
+    /// preferred one (more when it's off screen and the screen matters), or
+    /// nil when nothing's clear.
+    static func search(for size: CGSize, preferred: CGPoint, visible: CGRect, taken: [CGRect], prefersScreen: Bool = true, allowed: ((CGRect) -> Bool)? = nil) -> (origin: CGPoint, cost: CGFloat)? {
         let blocked = taken.filter { !$0.isNull && !$0.isEmpty }.map { $0.insetBy(dx: -16, dy: -16) }
         let onScreen = visible.insetBy(dx: 12, dy: 12)
         // Spots on a grid around the preferred one, up to a screen and a
@@ -632,6 +646,63 @@ enum PalSpot {
             let frame = CGRect(origin: candidate.origin, size: size)
             if let allowed, !allowed(frame) { return false }
             return !blocked.contains { $0.intersects(frame) }
-        }?.origin ?? CGPoint(x: preferred.x, y: fallbackY + 40)
+        }
+    }
+
+    /// Of some sizes for the same thing (writing wrapped wider or
+    /// narrower, widest first), the widest that has a clear spot about as
+    /// near the preferred one (`preferred(size)`) as the best of them,
+    /// within `slack` points, and on screen when that matters. Nil when
+    /// none has a clear spot.
+    static func widest(of sizes: [CGSize], preferred: (CGSize) -> CGPoint, visible: CGRect, taken: [CGRect], slack: CGFloat, prefersScreen: Bool = true, allowed: ((CGRect) -> Bool)? = nil) -> (index: Int, origin: CGPoint)? {
+        var found: [(origin: CGPoint, cost: CGFloat)?] = []
+        for size in sizes {
+            let spot = search(for: size, preferred: preferred(size), visible: visible, taken: taken, prefersScreen: prefersScreen, allowed: allowed)
+            // Nothing narrower can be nearer than right where it belongs.
+            if let spot, spot.cost <= slack { return (found.count, spot.origin) }
+            found.append(spot)
+        }
+        guard let best = found.compactMap({ $0?.cost }).min() else { return nil }
+        for (index, spot) in found.enumerated() {
+            if let spot, spot.cost <= best + slack { return (index, spot.origin) }
+        }
+        return nil
+    }
+}
+
+/// How wide a line of the study pal's handwriting may run before it wraps.
+enum PalWritingWidth {
+    /// About as long as a comfortable line of handwriting (some 80
+    /// letters), in capital-letter heights.
+    static let comfortable: CGFloat = 45
+    /// The fewest capital-letter heights a line gets on its own.
+    static let narrowest: CGFloat = 8
+
+    /// The wrapping width, in page points, for writing `letterHeight`
+    /// tall within `room` (the paper she may write on, in view). Asked
+    /// for (`asked`), it's kept between a few letters and the page
+    /// (`limit`). Starting at `x`, it runs to the room's right edge; with
+    /// no spot yet, across the room. Either way no longer than a
+    /// comfortable line.
+    static func width(asked: CGFloat?, letterHeight: CGFloat, from x: CGFloat?, room: CGRect, limit: CGFloat) -> CGFloat {
+        let least = letterHeight * narrowest
+        if let asked, asked.isFinite, asked > 0 {
+            return max(min(asked, limit), min(letterHeight * 4, limit))
+        }
+        let across = x.map { room.maxX - $0 } ?? room.width
+        return min(max(min(across, letterHeight * comfortable), least), max(limit, least))
+    }
+
+    /// Widths to try for writing with no spot yet, widest first: the full
+    /// width, then narrower, down to `narrowest` letters.
+    static func choices(from widest: CGFloat, letterHeight: CGFloat) -> [CGFloat] {
+        let least = letterHeight * narrowest
+        var widths = [widest]
+        for share in [0.7, 0.5, 0.35] as [CGFloat] {
+            let width = widest * share
+            guard width >= least else { break }
+            widths.append(width)
+        }
+        return widths
     }
 }

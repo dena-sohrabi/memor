@@ -28,7 +28,7 @@ nonisolated enum PalInk {
     /// Line spacing, in capital-letter heights. Persian reaches further
     /// below the line (ی, ن, ر…), so its lines sit further apart.
     private static func lineSpacing(for text: String) -> CGFloat {
-        text.contains(where: isArabicScript) ? 1.75 : 1.55
+        text.contains(where: isArabicScript) ? 1.95 : 1.8
     }
     /// The space between two drawn letters, in capital-letter heights.
     /// (Letters traced from the font keep the font's own spacing.)
@@ -38,7 +38,7 @@ nonisolated enum PalInk {
     private static let slant: CGFloat = 0.105
 
     /// Writes `text` by hand, with the top-left of its ink at `origin` (page points, y grows down): the first line's baseline sits as far below `origin` as its tallest letter reaches.
-    /// `letterHeight` is the height of a capital letter (x-height ≈ 0.6 of it; a Persian alef is as tall as a capital). Lines wrap at word boundaries within `maxWidth` (nil = no wrapping); "\n" starts a new line. Line spacing ≈ 1.55 × letterHeight (1.75 with Persian).
+    /// `letterHeight` is the height of a capital letter (x-height ≈ 0.6 of it; a Persian alef is as tall as a capital). Lines wrap at word boundaries within `maxWidth` (nil = no wrapping); "\n" starts a new line. Line spacing ≈ 1.8 × letterHeight (1.95 with Persian), so tails and the capitals under them don't touch.
     /// Persian is written right to left with its letters joined: a paragraph that starts in Persian starts on the right, and its lines line up on the right edge of the writing.
     /// The letters are traced from a handwriting font when the iPad has one, with drawn letters for anything it lacks; `penWidth` is kept near the font's own line for the size. `seed` makes the natural wobble repeatable.
     static func handwriting(_ text: String, origin: CGPoint, letterHeight: CGFloat, maxWidth: CGFloat?, color: UIColor, penWidth: CGFloat, seed: UInt64 = 1) -> Writing {
@@ -145,14 +145,25 @@ nonisolated enum PalInk {
     private struct Placed {
         let glyph: Glyph
         let x: CGFloat
-        /// The run of words written the other way from its line that it's
-        /// part of (see `otherWayRuns`), or nil.
-        var run: Int? = nil
+    }
+
+    /// Part of a line: letters at one bidi level (`bidiLevels`), in the
+    /// order they're read. It stays together when the line is put in the
+    /// order it's seen. At an odd level it reads right to left, and is a
+    /// single piece already turned round inside.
+    private struct Segment {
+        var glyphs: [Glyph]
+        var level: Int
+
+        var advance: CGFloat { glyphs.reduce(0) { $0 + $1.advance } }
     }
 
     private struct TextLine {
+        /// Its letters in the order they're read (and written), each at the
+        /// place it's seen.
         var letters: [Placed] = []
-        /// Where the next letter would start.
+        /// How long it is, from where the first letter starts to where the
+        /// next would.
         var cursor: CGFloat = 0
         /// How far the line moves sideways so its first letter's ink starts
         /// right at the left edge.
@@ -163,59 +174,34 @@ nonisolated enum PalInk {
         /// It's written right to left (its first word on the right).
         var rightToLeft = false
 
-        mutating func add(_ glyph: Glyph, run: Int? = nil) {
-            place(glyph, at: cursor, run: run)
-            cursor += glyph.advance
-        }
-
-        mutating func place(_ glyph: Glyph, at x: CGFloat, run: Int? = nil) {
-            letters.append(Placed(glyph: glyph, x: x, run: run))
+        mutating func place(_ glyph: Glyph, at x: CGFloat) {
+            letters.append(Placed(glyph: glyph, x: x))
             if let box = glyph.ink?.shifted(by: x) {
                 ink = ink?.union(box) ?? box
             }
         }
 
-        /// The same line written right to left: the first word goes on the
-        /// right, the next to its left, and so on. (Each word is one piece
-        /// there, so its letters keep their order.)
-        func mirrored() -> TextLine {
-            var line = TextLine()
-            line.rightToLeft = true
-            for placed in letters {
-                line.place(placed.glyph, at: cursor - placed.x - placed.glyph.advance, run: placed.run)
-            }
-            line.cursor = cursor
-            return line
-        }
-
-        /// The line with each run of words written the other way from it
-        /// (an English phrase on a Persian line, a Persian one on an
-        /// English line) turned round within the room it takes, so the run
-        /// reads its own way: "ATP synthase" left to right on a Persian
-        /// line, not "synthase ATP". Each of its words is one piece, so the
-        /// letters inside stay as they are.
-        func withRunsTurned() -> TextLine {
-            var spans: [Int: (low: CGFloat, high: CGFloat)] = [:]
-            for placed in letters {
-                guard let run = placed.run else { continue }
-                let low = placed.x, high = placed.x + placed.glyph.advance
-                if let span = spans[run] {
-                    spans[run] = (min(span.low, low), max(span.high, high))
-                } else {
-                    spans[run] = (low, high)
-                }
-            }
-            guard !spans.isEmpty else { return self }
+        /// A line made of `segments` (in the order they're read): each goes
+        /// where it's seen (`visualOrder`), so a Persian line starts on the
+        /// right, "ATP synthase" still reads left to right inside it, and a
+        /// full stop after an English word ends the Persian sentence at its
+        /// left. The letters stay in reading order, so the pen writes them
+        /// the way they're read.
+        static func laidOut(_ segments: [Segment], rightToLeft: Bool) -> TextLine {
             var line = TextLine()
             line.rightToLeft = rightToLeft
-            for placed in letters {
-                var x = placed.x
-                if let run = placed.run, let span = spans[run] {
-                    x = span.low + span.high - placed.x - placed.glyph.advance
-                }
-                line.place(placed.glyph, at: x, run: placed.run)
+            var starts = [CGFloat](repeating: 0, count: segments.count)
+            for index in PalInk.visualOrder(segments.map(\.level)) {
+                starts[index] = line.cursor
+                line.cursor += segments[index].advance
             }
-            line.cursor = cursor
+            for (segment, start) in zip(segments, starts) {
+                var x = start
+                for glyph in segment.glyphs {
+                    line.place(glyph, at: x)
+                    x += glyph.advance
+                }
+            }
             return line
         }
     }
@@ -240,8 +226,9 @@ nonisolated enum PalInk {
             if lines[index].rightToLeft {
                 lines[index].offset = -(lines[index].ink?.minX ?? 0)
             } else if let first = lines[index].letters.min(by: { $0.x < $1.x }), let ink = first.glyph.ink {
-                // The leftmost letter: the first, unless the line starts
-                // with a turned run (`withRunsTurned`).
+                // The leftmost letter (a Persian phrase at the start of an
+                // English line is read from its right). An indent, which
+                // has no ink, stays.
                 lines[index].offset = -(first.x + ink.minX)
             }
         }
@@ -272,62 +259,72 @@ nonisolated enum PalInk {
     /// Splits the text into lines, wrapping between words (and inside a word
     /// only when it's too long for a line by itself). Widths are in
     /// capital-letter heights. A paragraph that starts in Persian is
-    /// written right to left; English words in it, and Persian words in an
-    /// English paragraph, still read their own way (`otherWayRuns`).
+    /// written right to left; English words in it, Persian words in an
+    /// English paragraph, numbers, and the signs and brackets between them
+    /// go where the Unicode bidirectional algorithm puts them
+    /// (`bidiLevels`), the way typed text shows them.
     private static func layout(_ text: String, maxWidth: CGFloat) -> [TextLine] {
         var lines: [TextLine] = []
-        let space = wordSpace
         for paragraph in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
-            let rightToLeft = isRightToLeft(paragraph)
-            // The words written the other way, in runs; the words come in
-            // the same order `placeWord` gets them.
-            let runs = otherWayRuns(paragraph.split(whereSeparator: { endsWord($0) }).map(String.init), rightToLeft: rightToLeft)
-            var wordNumber = 0
-            var line = TextLine()
-            var wordText = ""
-            var spaces: [Glyph] = []
+            let characters = Array(paragraph)
+            let base = isRightToLeft(paragraph) ? 1 : 0
+            let levels = bidiLevels(characters, base: base)
+            // The line so far, as read.
+            var segments: [Segment] = []
+            var cursor: CGFloat = 0
+            var spaces: [Segment] = []
+            var word: [(text: String, level: Int)] = []
             var startOfParagraph = true
 
             func finishLine() {
-                lines.append((rightToLeft ? line.mirrored() : line).withRunsTurned())
-                line = TextLine()
+                lines.append(.laidOut(segments, rightToLeft: base == 1))
+                segments.removeAll()
+                cursor = 0
             }
 
             func placeWord() {
-                guard !wordText.isEmpty else { return }
-                let run = wordNumber < runs.count ? runs[wordNumber] : nil
-                wordNumber += 1
-                var word = glyphs(forWord: wordText, rightToLeft: rightToLeft)
-                // A word in a run moves as one piece when the run is turned.
-                if run != nil, word.count > 1 { word = [joined(word)] }
-                wordText = ""
+                guard !word.isEmpty else { return }
+                let parts = word.map { Segment(glyphs: glyphs(forPart: $0.text, rightToLeft: $0.level % 2 == 1), level: $0.level) }
+                word.removeAll()
+                let all = parts.flatMap(\.glyphs)
                 // Spaces at the start of a paragraph indent it; at a wrap they're dropped.
-                let keepSpaces = !line.letters.isEmpty || startOfParagraph
+                let keepSpaces = !segments.isEmpty || startOfParagraph
                 let spaceWidth = keepSpaces ? spaces.reduce(0) { $0 + $1.advance } : 0
-                if !line.letters.isEmpty && line.cursor + spaceWidth + reach(of: word) > maxWidth {
+                if !segments.isEmpty && cursor + spaceWidth + reach(of: all) > maxWidth {
                     finishLine()
                 } else if keepSpaces {
-                    for glyph in spaces { line.add(glyph) }
+                    segments += spaces
+                    cursor += spaceWidth
                 }
-                for glyph in word {
-                    if !line.letters.isEmpty && line.cursor + reach(of: [glyph]) > maxWidth {
-                        finishLine()
+                for part in parts {
+                    var piece = Segment(glyphs: [], level: part.level)
+                    for glyph in part.glyphs {
+                        // A word too long for a line by itself breaks between its letters.
+                        if !(segments.isEmpty && piece.glyphs.isEmpty) && cursor + reach(of: [glyph]) > maxWidth {
+                            if !piece.glyphs.isEmpty { segments.append(piece) }
+                            piece.glyphs.removeAll()
+                            finishLine()
+                        }
+                        piece.glyphs.append(glyph)
+                        cursor += glyph.advance
                     }
-                    line.add(glyph, run: run)
+                    if !piece.glyphs.isEmpty { segments.append(piece) }
                 }
                 spaces.removeAll(keepingCapacity: true)
                 startOfParagraph = false
             }
 
-            for character in paragraph {
+            for (character, level) in zip(characters, levels) {
                 if character == "\t" {
                     placeWord()
-                    spaces += Array(repeating: space, count: 4)
+                    spaces += Array(repeating: Segment(glyphs: [wordSpace], level: base), count: 4)
                 } else if endsWord(character) {
                     placeWord()
-                    spaces.append(space)
+                    spaces.append(Segment(glyphs: [wordSpace], level: level))
+                } else if let last = word.last, last.level == level {
+                    word[word.count - 1].text.append(character)
                 } else {
-                    wordText.append(character)
+                    word.append((String(character), level))
                 }
             }
             placeWord()
@@ -342,40 +339,163 @@ nonisolated enum PalInk {
         character == "\t" || (character.isWhitespace && character != "\u{00A0}")
     }
 
-    /// For each word of a paragraph, the run it's part of when it's written
-    /// the other way from the paragraph (numbered from 1), or nil. Words
-    /// next to each other that go the other way make one run: "ATP
-    /// synthase" in a Persian paragraph, "فتوسنتز گیاهی" in an English one.
-    /// A word goes the way its first letter does; numbers and signs go with
-    /// the words on both sides of them when those agree ("E = mc²" in a
-    /// Persian sentence), and with the paragraph otherwise, as in the
-    /// Unicode bidirectional algorithm.
-    private static func otherWayRuns(_ words: [String], rightToLeft: Bool) -> [Int?] {
-        // Each word's own way (true: right to left), nil for numbers and signs.
-        let own: [Bool?] = words.map { word in
-            word.first { $0.isLetter || isArabicScript($0) }.map { isArabicScript($0) }
-        }
-        var runs: [Int?] = []
-        var count = 0
-        var inRun = false
-        for index in words.indices {
-            var way = own[index] ?? rightToLeft
-            if own[index] == nil {
-                let before = own[..<index].compactMap { $0 }.last ?? rightToLeft
-                let after = own[(index + 1)...].compactMap { $0 }.first ?? rightToLeft
-                way = before == after ? before : rightToLeft
-            }
-            if way != rightToLeft {
-                if !inRun { count += 1 }
-                inRun = true
-                runs.append(count)
-            } else {
-                inRun = false
-                runs.append(nil)
-            }
-        }
-        return runs
+    // MARK: Direction
+
+    /// A character's part in the Unicode bidirectional algorithm (UAX #9):
+    /// strong left-to-right (`l`), right-to-left (`r`) or Arabic-script
+    /// (`al`) letters; European and Arabic numbers (`en`, `an`) and the
+    /// signs that go with them (`es` + −, `et` % ° $, `cs` , . : /); marks
+    /// that go with the letter before (`nsm`); spaces (`ws`); and other
+    /// neutrals (`on`): brackets, ! ? = → and the like.
+    private enum BidiClass {
+        case l, r, al, en, an, es, et, cs, nsm, ws, on
     }
+
+    private static func bidiClass(of character: Character) -> BidiClass {
+        guard let scalar = character.unicodeScalars.first else { return .on }
+        switch scalar.value {
+        case 0x09, 0x0B, 0x0C, 0x20, 0x1680, 0x2000...0x200A, 0x2028, 0x205F, 0x3000: return .ws
+        case 0x200E: return .l
+        case 0x200F: return .r
+        case 0x061C: return .al
+        case 0x30...0x39, 0xB2, 0xB3, 0xB9, 0x06F0...0x06F9, 0x2070, 0x2074...0x2079, 0x2080...0x2089, 0xFF10...0xFF19: return .en
+        case 0x0600...0x0605, 0x0660...0x0669, 0x066B, 0x066C, 0x06DD, 0x08E2: return .an
+        case 0x2B, 0x2D, 0x207A, 0x207B, 0x208A, 0x208B, 0x2212, 0xFE62, 0xFE63, 0xFF0B, 0xFF0D: return .es
+        case 0x23...0x25, 0xA2...0xA5, 0xB0, 0xB1, 0x0609, 0x060A, 0x066A, 0x2030...0x2034, 0x20A0...0x20CF, 0x2213, 0xFF03...0xFF05: return .et
+        case 0x2C, 0x2E, 0x2F, 0x3A, 0xA0, 0x060C, 0x202F, 0x2044, 0xFF0C, 0xFF0E, 0xFF0F, 0xFF1A: return .cs
+        case 0x0590...0x05FF, 0x07C0...0x085F, 0xFB1D...0xFB4F: return .r
+        default: break
+        }
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .enclosingMark, .format: return .nsm
+        default: break
+        }
+        if isArabicScript(character) { return .al }
+        if character.isLetter || character.isNumber { return .l }
+        return .on
+    }
+
+    /// The bidi level of each character of a paragraph (UAX #9, without
+    /// explicit embeddings): `base` (0 left to right, 1 right to left) for
+    /// text going the paragraph's way, one more for text going the other
+    /// way, two more for numbers inside it. Even levels read left to right.
+    private static func bidiLevels(_ characters: [Character], base: Int) -> [Int] {
+        let count = characters.count
+        guard count > 0 else { return [] }
+        var types = characters.map(bidiClass(of:))
+        let edge: BidiClass = base == 1 ? .r : .l
+        // W1: marks go with what they're on.
+        for index in types.indices where types[index] == .nsm {
+            types[index] = index == 0 ? edge : types[index - 1]
+        }
+        // W2, W3: numbers after Arabic letters are Arabic numbers; Arabic
+        // letters are right to left.
+        var strong = edge
+        for index in types.indices {
+            switch types[index] {
+            case .l, .r, .al: strong = types[index]
+            case .en where strong == .al: types[index] = .an
+            default: break
+            }
+        }
+        for index in types.indices where types[index] == .al { types[index] = .r }
+        // W4: one separator between two numbers belongs to them (1,000 2.5 3+4).
+        if count >= 3 {
+            for index in 1..<(count - 1) {
+                let before = types[index - 1], after = types[index + 1]
+                if before == .en, after == .en, types[index] == .es || types[index] == .cs {
+                    types[index] = .en
+                } else if before == .an, after == .an, types[index] == .cs {
+                    types[index] = .an
+                }
+            }
+        }
+        // W5: % ° $ next to a European number belong to it.
+        var index = 0
+        while index < count {
+            guard types[index] == .et else { index += 1; continue }
+            var end = index
+            while end < count, types[end] == .et { end += 1 }
+            if (index > 0 && types[index - 1] == .en) || (end < count && types[end] == .en) {
+                for at in index..<end { types[at] = .en }
+            }
+            index = end
+        }
+        // W6, W7: other signs are neutral; numbers in left-to-right text
+        // are left to right.
+        strong = edge
+        for index in types.indices {
+            switch types[index] {
+            case .es, .et, .cs: types[index] = .on
+            case .l, .r: strong = types[index]
+            case .en where strong == .l: types[index] = .l
+            default: break
+            }
+        }
+        // N1, N2: neutrals between two things going the same way go that
+        // way (numbers count as right to left); otherwise the paragraph's.
+        func way(_ type: BidiClass) -> BidiClass? {
+            switch type {
+            case .l: .l
+            case .r, .en, .an: .r
+            default: nil
+            }
+        }
+        index = 0
+        while index < count {
+            guard way(types[index]) == nil else { index += 1; continue }
+            var end = index
+            while end < count, way(types[end]) == nil { end += 1 }
+            let before = index > 0 ? way(types[index - 1]) ?? edge : edge
+            let after = end < count ? way(types[end]) ?? edge : edge
+            let resolved = before == after ? before : edge
+            for at in index..<end { types[at] = resolved }
+            index = end
+        }
+        // I1, I2.
+        return types.map { type in
+            if base % 2 == 0 {
+                switch type {
+                case .r: base + 1
+                case .en, .an: base + 2
+                default: base
+                }
+            } else {
+                switch type {
+                case .l, .en, .an: base + 1
+                default: base
+                }
+            }
+        }
+    }
+
+    /// The order things at these bidi levels are seen in, left to right
+    /// (UAX #9 rule L2): from the highest level down to the lowest odd one,
+    /// each stretch at that level or above is turned round.
+    private static func visualOrder(_ levels: [Int]) -> [Int] {
+        var order = Array(levels.indices)
+        guard let highest = levels.max(), let lowestOdd = levels.filter({ $0 % 2 == 1 }).min() else { return order }
+        var level = highest
+        while level >= lowestOdd {
+            var index = 0
+            while index < order.count {
+                guard levels[order[index]] >= level else { index += 1; continue }
+                var end = index
+                while end < order.count, levels[order[end]] >= level { end += 1 }
+                order[index..<end].reverse()
+                index = end
+            }
+            level -= 1
+        }
+        return order
+    }
+
+    /// Brackets and the like, as they're seen in right-to-left text: an
+    /// opening bracket there opens to the left.
+    private static let mirrors: [Character: Character] = [
+        "(": ")", ")": "(", "[": "]", "]": "[", "{": "}", "}": "{", "<": ">", ">": "<",
+        "«": "»", "»": "«", "‹": "›", "›": "‹", "≤": "≥", "≥": "≤",
+    ]
 
     // MARK: Persian
 
@@ -398,70 +518,55 @@ nonisolated enum PalInk {
         return false
     }
 
-    /// The shapes for one word. Persian is traced a whole word (or a whole
-    /// Persian part of a word) at a time, so its letters join; the rest
-    /// letter by letter. Right to left, the word becomes one piece, so it
-    /// can be placed from the right without turning its letters round.
-    private static func glyphs(forWord word: String, rightToLeft: Bool) -> [Glyph] {
-        guard word.contains(where: isArabicScript) else {
-            let letters = word.flatMap { glyphs(for: $0) }
-            return rightToLeft ? [joined(letters)] : letters
+    /// The shapes for part of a word at one bidi level. Persian is traced
+    /// whole (its letters join, and change shape with their neighbours),
+    /// the rest letter by letter. Right to left, the part becomes one
+    /// piece, turned round inside with its brackets mirrored, so it can be
+    /// placed without turning its letters round.
+    private static func glyphs(forPart text: String, rightToLeft: Bool) -> [Glyph] {
+        if text.contains(where: isArabicScript) {
+            if let whole = tracedWord(text, rightToLeft: rightToLeft) { return [whole] }
+            return text.map { _ in gap }
         }
-        // Persian with only digits and punctuation around it: the font
-        // shapes it all, with brackets the right way round.
-        if !word.contains(where: { $0.isLetter && !isArabicScript($0) }), let whole = tracedWord(word) {
-            return [whole]
-        }
-        // Persian and English letters in one word: each part its own way,
-        // in the order they're read.
-        var parts: [(persian: Bool, text: String)] = []
-        for character in word {
-            let persian = isArabicScript(character)
-            if let last = parts.last, last.persian == persian {
-                parts[parts.count - 1].text.append(character)
-            } else {
-                parts.append((persian, String(character)))
-            }
-        }
-        if rightToLeft { parts.reverse() }
-        let letters = parts.flatMap { part -> [Glyph] in
-            guard part.persian else { return part.text.flatMap { glyphs(for: $0) } }
-            return tracedWord(part.text).map { [$0] } ?? part.text.map { _ in gap }
-        }
-        return rightToLeft ? [joined(letters)] : letters
+        guard rightToLeft else { return text.flatMap { glyphs(for: $0) } }
+        let letters = text.reversed().flatMap { glyphs(for: mirrors[$0] ?? $0) }
+        return [joined(letters, rightToLeft: true)]
     }
 
-    /// Letters made into one piece, with each one's lean written into its strokes.
-    private static func joined(_ letters: [Glyph]) -> Glyph {
+    /// Letters made into one piece, with each one's lean written into its
+    /// strokes. Right to left, the one on the right is written first.
+    private static func joined(_ letters: [Glyph], rightToLeft: Bool = false) -> Glyph {
         guard letters.count > 1 else { return letters.first ?? gap }
         var strokes: [[CGPoint]] = []
         var x: CGFloat = 0
         for letter in letters {
-            for stroke in letter.strokes {
-                strokes.append(stroke.map { CGPoint(x: x + $0.x + $0.y * letter.slant, y: $0.y) })
-            }
+            let leaning = letter.strokes.map { stroke in stroke.map { CGPoint(x: x + $0.x + $0.y * letter.slant, y: $0.y) } }
+            strokes = rightToLeft ? leaning + strokes : strokes + leaning
             x += letter.advance
         }
         return Glyph(advance: x, slant: 0, strokes: strokes)
     }
 
-    /// The Persian font words are traced from: Geeza Pro (clear, even
-    /// naskh, close to neat handwriting once traced to a single pen line),
-    /// or else Damascus or Noto Nastaliq Urdu. All come with iPadOS.
-    private static let persianFont = PalGlyphTracer.scriptFont(named: ["GeezaPro", "DamascusMedium", "Damascus", "NotoNastaliqUrdu"])
+    /// The Persian font words are traced from: Damascus (a clear naskh
+    /// with the feel of a careful hand, and dots that stay apart once
+    /// traced to a single pen line), or else Geeza Pro. Both come with
+    /// iPadOS.
+    private static let persianFont = PalGlyphTracer.scriptFont(named: ["Damascus", "DamascusMedium", "GeezaPro"])
 
     /// Words already traced, shared by every writer (nil: it didn't trace).
     private static let tracedWords = OSAllocatedUnfairLock<[String: Glyph?]>(initialState: [:])
 
-    /// A Persian word traced whole, the first time it's needed. Nil when
-    /// there's no Persian font or it didn't trace.
-    private static func tracedWord(_ word: String) -> Glyph? {
+    /// Persian traced whole, the first time it's needed, read `rightToLeft`
+    /// or (digits) left to right. Nil when there's no Persian font or it
+    /// didn't trace.
+    private static func tracedWord(_ word: String, rightToLeft: Bool) -> Glyph? {
         guard let persianFont else { return nil }
-        if let known = tracedWords.withLock({ $0[word] }) { return known }
-        let glyph = PalGlyphTracer.traceWord(word, in: persianFont).map { traced in
+        let key = (rightToLeft ? "r" : "l") + word
+        if let known = tracedWords.withLock({ $0[key] }) { return known }
+        let glyph = PalGlyphTracer.traceWord(word, in: persianFont, rightToLeft: rightToLeft).map { traced in
             Glyph(advance: traced.advance, slant: 0, strokes: traced.strokes)
         }
-        tracedWords.withLock { $0[word] = .some(glyph) }
+        tracedWords.withLock { $0[key] = .some(glyph) }
         return glyph
     }
 
@@ -482,6 +587,28 @@ nonisolated enum PalInk {
     }
 
     // MARK: The pen
+
+    /// The point size that makes PencilKit's pen draw a line `width` wide.
+    /// Its pen (and monoline) draws a point of size s as a line 2s − 4
+    /// wide, and nothing at all at 2 or under, on every device and at every
+    /// zoom; its own pen tool stores width / 2 + 2. So a size of 1.5, meant
+    /// as a fine line, drew nothing, and small writing came out faint.
+    static func pointSize(drawing width: CGFloat) -> CGFloat {
+        max(width, 0.1) / 2 + 2
+    }
+
+    /// How wide a line a stroke point of `size` draws in `ink`, measured
+    /// from PencilKit: what someone's own pen draws.
+    static func drawnWidth(ofPointSize size: CGFloat, ink: PKInk.InkType) -> CGFloat {
+        switch ink {
+        case .fountainPen: max(size * 0.5 - 1, 0)
+        case .pencil: size * 1.75
+        case .crayon: size * 1.1
+        case .watercolor: size * 1.6
+        case .marker: size * 0.48
+        default: max(size * 2 - 4, 0)
+        }
+    }
 
     /// Turns lists of page points into PencilKit strokes, moving at a natural
     /// speed (slower at the ends and round the bends, a touch lighter at the
@@ -509,7 +636,15 @@ nonisolated enum PalInk {
         }
 
         mutating func draw(_ points: [CGPoint]) {
-            guard var previous = points.first else { return }
+            guard let first = points.first else { return }
+            // A dot (a full stop, the dot on an i) is a tap that moves a
+            // little: a pen that stays on one point leaves a speck thinner
+            // than its line.
+            var points = points
+            if points.allSatisfy({ hypot($0.x - first.x, $0.y - first.y) < width * 0.2 }) {
+                points = [first, CGPoint(x: first.x + width * 0.3, y: first.y - width * 0.2)]
+            }
+            var previous = first
             var lengths: [CGFloat] = [0]
             lengths.reserveCapacity(points.count)
             for point in points.dropFirst() {
@@ -517,7 +652,10 @@ nonisolated enum PalInk {
                 previous = point
             }
             let total = lengths[lengths.count - 1]
-            // Dots (on i, j, !, :) stay round and full.
+            // Pen ink takes point sizes, not widths (`pointSize(drawing:)`).
+            let takesPointSizes = ink.inkType == .pen || ink.inkType == .monoline
+            // Dots (on i, j, !, :) stay round and full, a little wider than
+            // the line, as a pen pressed down for a moment leaves them.
             let isDot = total < width * 1.5
             let ramp = min(total * 0.35, max(width * 2.5, 5))
             let (slowing, weight) = Self.feel(of: points, lengths: lengths, reach: speed / 25)
@@ -535,12 +673,13 @@ nonisolated enum PalInk {
                     let moved = TimeInterval((s - lengths[index - 1]) / (speed * (0.45 + 0.55 * pressure) * bend))
                     time += max(moved, 0.001)
                 }
-                let size = width * (isDot ? 1.1 : (0.78 + 0.22 * pressure) * weight[index])
+                let size = width * (isDot ? 1.45 : (0.78 + 0.22 * pressure) * weight[index])
+                let point = takesPointSizes ? PalInk.pointSize(drawing: size) : size
                 let location = points[index]
                 controlPoints.append(PKStrokePoint(
                     location: location,
                     timeOffset: time,
-                    size: CGSize(width: size, height: size),
+                    size: CGSize(width: point, height: point),
                     opacity: 1,
                     force: 0.5 + 0.45 * pressure,
                     azimuth: 0,
@@ -550,18 +689,6 @@ nonisolated enum PalInk {
                 minY = min(minY, location.y - size / 2)
                 maxX = max(maxX, location.x + size / 2)
                 maxY = max(maxY, location.y + size / 2)
-            }
-            // PencilKit needs at least two points to draw anything.
-            if controlPoints.count == 1, let only = controlPoints.first {
-                controlPoints.append(PKStrokePoint(
-                    location: CGPoint(x: only.location.x + 0.01, y: only.location.y),
-                    timeOffset: only.timeOffset + 0.01,
-                    size: only.size,
-                    opacity: 1,
-                    force: only.force,
-                    azimuth: 0,
-                    altitude: .pi / 2
-                ))
             }
 
             let path = PKStrokePath(controlPoints: controlPoints, creationDate: start.addingTimeInterval(clock))
