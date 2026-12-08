@@ -36,7 +36,7 @@ enum PalPracticeTools {
                                         "options": ["type": "array", "items": ["type": "string"], "description": "For multiple choice, the options without numbers or letters (usually 4). Empty for short answer."] as [String: Any],
                                         "correct_option": ["type": ["integer", "null"], "description": "For multiple choice, the right option, from 1. Null for short answer."],
                                         "answer": text("The right answer: the right option's text, or a short model answer to check theirs against."),
-                                        "explanation": text("Why, in one or two sentences, shown once they've answered."),
+                                        "explanation": text("Why it's right, shown once they've answered: the reasoning or mechanism behind it, and what makes the tempting wrong answers wrong, the way a good teacher would explain it."),
                                         "topic": text("The topic it tests, named as in your topics (get_topics) when it's one of them."),
                                         "source_item": ["type": ["string", "null"], "description": "The notebook or PDF it came from: its item_id, or an open page's name (N1, P1). Null if it isn't from one."],
                                         "source_page": ["type": ["integer", "null"], "description": "The page it came from, from 1: a PDF's page or a notebook page's number. Null if you don't know."],
@@ -49,7 +49,7 @@ enum PalPracticeTools {
                               "See a quiz you made: every question, the right answer, and what they answered (their handwriting comes as pictures), with what's checked so far.",
                               ["practice_id": practiceID]),
             PalTools.function("grade_practice",
-                              "Check their written (short-answer) answers in a quiz, after get_practice_answers. Judge what they meant, not their spelling or handwriting: correct when it has what matters, partial when it's on the way but missing something important, wrong otherwise. Your feedback is shown under their answer: one short sentence, to them, in the quiz's language.",
+                              "Check their written (short-answer) answers in a quiz, after get_practice_answers. Judge what they meant, not their spelling or handwriting: correct when it has what matters, partial when it's on the way but missing something important, wrong otherwise. Your feedback is shown under their answer, to them, in the quiz's language: what's right, what's missing or wrong and why.",
                               ["practice_id": practiceID,
                                "grades": [
                                 "type": "array",
@@ -58,7 +58,7 @@ enum PalPracticeTools {
                                     "properties": [
                                         "question": ["type": "integer", "description": "The question's number, from 1."],
                                         "verdict": ["type": "string", "enum": ["correct", "partial", "wrong"]],
-                                        "feedback": text("One short sentence to them about their answer."),
+                                        "feedback": text("To them about their answer: what's right in it, what's missing or wrong and why, so they understand it, not only the verdict."),
                                     ] as [String: Any],
                                     "required": ["question", "verdict", "feedback"],
                                     "additionalProperties": false,
