@@ -1,3 +1,4 @@
+import os
 import UIKit
 
 /// Which company's API is the study pal's mind: Anthropic (Claude) or
@@ -251,7 +252,17 @@ final class PalBrain {
         /// in this talk. It's in the talk from then on, so it isn't sent
         /// again with every message.
         var briefed: Set<UUID> = []
+        /// What it cost so far, for the log.
+        var cost = 0.0
     }
+
+    /// What happens in her talks, for the console: talks starting and
+    /// ending (and why), each message with its effort and what was on
+    /// screen, each round of tools, and what each turn cost. Never what
+    /// was said. Each request's own line is in the "usage" log.
+    static let log = Logger(subsystem: "com.denasohrabi.memor", category: "ai")
+
+    private static func short(_ id: UUID) -> String { String(id.uuidString.prefix(8)) }
 
     /// A message to send again with Try Again.
     private struct Retry {
@@ -330,6 +341,10 @@ final class PalBrain {
         keepWarmTask?.cancel()
         let idle = Date.now.timeIntervalSince(lastMessageAt)
         if !history.isEmpty, idle > Self.newTalkAfter || (idle > Self.newTalkAfterCode && usedGPTCode) {
+            let why = idle > Self.newTalkAfter ? "quiet for \(Int(idle / 60)) min"
+                : idle > Self.newTalkAfterCode && usedGPTCode ? "GPT's code workspace expired" : "another model was picked"
+            let ending = "Talk \(Self.short(talk.id)) ends: \(why)"
+            Self.log.notice("\(ending, privacy: .public)")
             startNewTalk()
         }
         if history.isEmpty { beginTalk() }
@@ -360,21 +375,18 @@ final class PalBrain {
         }
         let historyCount = history.count
         history.append(Self.userMessage(parts, for: mind))
-        // Out loud (and at a check-in), she answers sooner and thinks a
-        // little less; typed, she takes the time to think it through.
-        let wanted = spoken || checkIn ? "medium" : "high"
-        let effort: String
-        if mind == .claude {
-            // Claude's request keeps one effort for the whole talk, so its
-            // cache stays warm; a turn's own level goes in the talk as a
-            // note right after the message, which keeps the cache too.
-            effort = Self.talkEffort
-            if !Self.perTurnEffortRefused, claudeEffort != wanted {
-                history.append(Self.effortNote(wanted))
-            }
-        } else {
-            effort = wanted
-        }
+        let kind = checkIn ? "check-in" : note ? "note" : spoken ? "spoken" : circle != nil && text.isEmpty ? "circled" : "typed"
+        // She thinks at medium, and at high for a hard problem, which a
+        // quick model judges first (not at a check-in, which is only a
+        // nudge). Out loud it waits less for the verdict.
+        let judge: PalEffortJudge.Input? = checkIn ? nil : PalEffortJudge.Input(
+            text: parts.compactMap { part -> String? in
+                if case .text(let text) = part { return text }
+                return nil
+            }.joined(separator: "\n\n"),
+            lastReply: messages.last(where: { $0.role == .pal && $0.isShown })?.text ?? "",
+            circled: circle?.image
+        )
         messages.append(Message(role: .pal, text: "", wasSpoken: spoken, isCheckIn: checkIn))
         let replyID = messages[messages.count - 1].id
         isWorking = true
@@ -384,8 +396,30 @@ final class PalBrain {
         turnID = token
         let retry = Retry(text: text, circle: circle, spoken: spoken, checkIn: checkIn, note: note)
         task = Task { [weak self] in
-            await self?.runTurn(token: token, replyID: replyID, historyCount: historyCount, before: before, retry: retry, effort: effort, circle: circle)
+            var wanted = PalEffortJudge.normal
+            var why = "check-in"
+            if let judge {
+                let verdict = await PalEffortJudge.effort(for: judge, mind: mind, waitingAtMost: spoken ? .seconds(1.5) : .seconds(2.5))
+                wanted = verdict.effort
+                why = verdict.why
+            }
+            guard let self, self.turnID == token else { return }
+            let effort = self.turnEffort(wanted, mind: mind)
+            self.logTurn(parts, kind: kind, effort: mind == .claude && Self.perTurnEffortRefused ? Self.talkEffort : wanted, why: why)
+            await self.runTurn(token: token, replyID: replyID, historyCount: historyCount, before: before, retry: retry, effort: effort, circle: circle)
         }
+    }
+
+    /// Sets the effort for this turn, and returns the effort the request
+    /// itself carries. Claude's request keeps one effort for the whole
+    /// talk, so its cache stays warm; a turn's own level goes in the talk
+    /// as a note right after the message, which keeps the cache too.
+    private func turnEffort(_ wanted: String, mind: PalMind) -> String {
+        guard mind == .claude else { return wanted }
+        if !Task.isCancelled, !Self.perTurnEffortRefused, claudeEffort != wanted {
+            history.append(Self.effortNote(wanted))
+        }
+        return Self.talkEffort
     }
 
     /// Stops her answer. A lesson stops after the step it's on, and what
@@ -414,6 +448,10 @@ final class PalBrain {
     /// message begins a new talk.
     func startNewTalk() {
         keepWarmTask?.cancel()
+        if !history.isEmpty {
+            let ended = "Talk \(Self.short(talk.id)) ended after \(talk.userTurns) messages: " + String(format: "$%.3f", talk.cost)
+            Self.log.notice("\(ended, privacy: .public)")
+        }
         rememberTalk()
         resolveChoice("They started a new topic.")
         endLessons()
@@ -448,6 +486,27 @@ final class PalBrain {
         } else {
             talk.tools = Self.withoutRefusedSettings(definitions)
         }
+        if let model {
+            let thinking = model.mind == .claude ? "adaptive thinking, effort medium (high for hard problems)" : "reasoning effort medium (high for hard problems)"
+            let window = AIPricing.contextWindow(for: model.id).map { AIUsageFormat.tokens($0) } ?? "unknown"
+            let starting = "Talk \(Self.short(talk.id)) starts: \(model.title) (\(model.id)), \(thinking), \(talk.tools.count) tools, context window \(window)"
+            Self.log.notice("\(starting, privacy: .public)")
+        }
+    }
+
+    /// Logs a message going to her mind: what kind, the effort, and what
+    /// was on screen with it (never the words).
+    private func logTurn(_ parts: [Part], kind: String, effort: String, why: String) {
+        let pictures = parts.filter { if case .image = $0 { true } else { false } }.count
+        let characters = parts.reduce(0) { total, part in
+            if case .text(let text) = part { total + text.count } else { total }
+        }
+        let workspace = PalWorkspace.shared
+        let pages = workspace.visiblePages.prefix(3).map { page in
+            "\(workspace.shortID(of: page)) “\(page.palItemTitle)” \(page.palWhere)\(page === workspace.focusedPage ? " (focused)" : "")"
+        }
+        let line = "Message \(talk.userTurns) in talk \(Self.short(talk.id)): \(kind), effort \(effort) (\(why)), \(pictures) pictures, \(characters) characters of text, on screen: \(pages.isEmpty ? "library" : pages.joined(separator: "; "))"
+        Self.log.notice("\(line, privacy: .public)")
     }
 
     /// Writes down what's worth remembering from the talk so far (in the
@@ -614,8 +673,16 @@ final class PalBrain {
     /// One answer: stream her reply, run any tools she calls, and go on
     /// until she's done.
     private func runTurn(token: UUID, replyID: Message.ID, historyCount: Int, before: Talk, retry: Retry, effort: String, circle: PalCircle?) async {
+        let began = Date.now
+        var outcome = "stopped"
+        var rounds = 0
         defer {
+            let totals = AIUsageStore.shared.turnTotals(token)
+            let summary = "Turn \(Self.short(token)) \(outcome) in " + String(format: "%.1fs", Date.now.timeIntervalSince(began))
+                + ": \(rounds) rounds, \(totals.requests) requests, context \(AIUsageFormat.tokens(totals.lastContext)), " + String(format: "$%.4f", totals.cost)
+            Self.log.notice("\(summary, privacy: .public)")
             if turnID == token {
+                talk.cost += totals.cost
                 isWorking = false
                 isCheckingIn = false
                 checkInStart = nil
@@ -653,6 +720,7 @@ final class PalBrain {
                     // the answer it was in didn't finish.
                     let taught = lessonsTaught
                     endLessons()
+                    outcome = "failed (\(error.localizedDescription))"
                     fail(error.localizedDescription, replyID: replyID, settled: settled, historyCount: historyCount, before: before, retry: retry, didSomething: taught)
                 }
                 return
@@ -663,6 +731,10 @@ final class PalBrain {
                 return
             }
             history.append(contentsOf: round.items)
+            rounds += 1
+            let did = round.calls.isEmpty ? (round.goOn ? "paused, going on" : "answered") : "tools " + round.calls.map(\.name).joined(separator: ", ")
+            let roundLine = "Turn \(Self.short(token)) round \(rounds): \(did)" + (round.note.map { " · " + $0 } ?? "")
+            Self.log.notice("\(roundLine, privacy: .public)")
             // A lesson the response didn't keep (a fallback dropped its
             // call) stops where it is.
             let callIDs = Set(round.calls.map(\.id))
@@ -721,9 +793,11 @@ final class PalBrain {
         if retry.checkIn, Self.isQuiet(reply(replyID)) {
             settleQuietCheckIn(replyID: replyID, historyCount: historyCount, before: before)
             onReply?("", true)
+            outcome = "stayed quiet (check-in)"
             keepWarm()
             return
         }
+        outcome = "answered"
         finishedReplies += 1
         onReply?(replyParts.voicedReply, true)
         if messages.count - rememberedCount >= 12 { rememberTalk() }
@@ -819,6 +893,7 @@ final class PalBrain {
                     throw error
                 }
                 Self.refusedGPTSettings.insert(setting)
+                Self.log.error("OpenAI turned down the tool setting \(setting, privacy: .public); going on without it")
                 talk.tools = Self.withoutRefusedSettings(talk.tools)
             }
         }
@@ -950,7 +1025,7 @@ final class PalBrain {
 
     /// The effort Claude's requests carry for a whole talk. A turn that
     /// needs another level gets an effort note (`effortNote`) instead.
-    private static let talkEffort = "high"
+    private static let talkEffort = PalEffortJudge.normal
 
     /// Anthropic turned down effort notes, so talks leave them out.
     private static var perTurnEffortRefused = false
@@ -984,6 +1059,7 @@ final class PalBrain {
                     throw error
                 }
                 Self.perTurnEffortRefused = true
+                Self.log.error("Anthropic turned down per-turn effort notes; every turn uses the talk's effort from now on")
                 history.removeAll { $0["role"] as? String == "system" && $0["output_config"] != nil }
             }
         }
@@ -1246,7 +1322,11 @@ final class PalBrain {
             return false
         } catch {
             // The API doesn't take it (an invalid request): not again.
-            if let error = error as? ClaudeError, case .other = error { Self.keepWarmRefused = true }
+            if let error = error as? ClaudeError, case .other = error {
+                Self.keepWarmRefused = true
+                let reason = error.localizedDescription
+                Self.log.error("Keep-warm turned down, so it's off until Memor restarts: \(reason, privacy: .public)")
+            }
             return false
         }
     }

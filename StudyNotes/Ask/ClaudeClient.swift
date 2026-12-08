@@ -58,15 +58,15 @@ enum ClaudeClient {
     static func stream(body: [String: Any], for purpose: AIPurpose, turn: UUID? = nil, onEvent: ([String: Any]) -> Void) async throws {
         var body = body
         body["stream"] = true
-        let meter = ClaudeUsageMeter(model: body["model"] as? String ?? Self.model, purpose: purpose, turn: turn)
+        let meter = ClaudeUsageMeter(model: body["model"] as? String ?? Self.model, purpose: purpose, turn: turn, effort: effort(of: body), kind: kind(of: body))
         try await stream(body: JSONSerialization.data(withJSONObject: body), meter: meter, onEvent: onEvent)
     }
 
     /// Sends a Messages request without streaming and returns the response.
     /// The tokens it used go into the usage log as `purpose`.
     @discardableResult
-    static func send(body: [String: Any], for purpose: AIPurpose, turn: UUID? = nil) async throws -> [String: Any] {
-        let meter = ClaudeUsageMeter(model: body["model"] as? String ?? Self.model, purpose: purpose, turn: turn)
+    static func send(body: [String: Any], for purpose: AIPurpose, turn: UUID? = nil, kind: String? = nil) async throws -> [String: Any] {
+        let meter = ClaudeUsageMeter(model: body["model"] as? String ?? Self.model, purpose: purpose, turn: turn, effort: effort(of: body), kind: kind ?? Self.kind(of: body))
         let request = try messagesRequest(body: JSONSerialization.data(withJSONObject: body))
         let (data, response) = try await perform { try await session.data(for: request) }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -75,6 +75,20 @@ enum ClaudeClient {
         meter.read(["type": "message_start", "message": message])
         meter.finish()
         return message
+    }
+
+    /// The effort a request answers with, for the usage log: the last
+    /// effort note in its messages, or its own; "default" when neither.
+    private static func effort(of body: [String: Any]) -> String {
+        for message in (body["messages"] as? [[String: Any]] ?? []).reversed() where message["role"] as? String == "system" {
+            if let effort = (message["output_config"] as? [String: Any])?["effort"] as? String { return effort }
+        }
+        return (body["output_config"] as? [String: Any])?["effort"] as? String ?? "default"
+    }
+
+    /// "keep-warm" for a request that only keeps the cache (`max_tokens` 0).
+    private static func kind(of body: [String: Any]) -> String? {
+        body["max_tokens"] as? Int == 0 ? "keep-warm" : nil
     }
 
     private static func messagesRequest(body: Data) throws -> URLRequest {

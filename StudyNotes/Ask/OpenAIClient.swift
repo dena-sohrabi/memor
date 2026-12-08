@@ -114,6 +114,8 @@ enum OpenAIClient {
         var body = body
         body["stream"] = true
         let model = body["model"] as? String ?? brainModel
+        let effort = (body["reasoning"] as? [String: Any])?["effort"] as? String
+        let started = Date.now
         let request = try responsesRequest(body: body)
         let (bytes, response) = try await perform { try await session.bytes(for: request) }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -128,7 +130,8 @@ enum OpenAIClient {
         defer {
             if let finished {
                 OpenAIUsage.recordResponse(finished["usage"] as? [String: Any], output: finished["output"] as? [[String: Any]] ?? [],
-                                           model: model, purpose: purpose, turn: turn)
+                                           model: model, purpose: purpose, turn: turn, effort: effort,
+                                           elapsed: Date.now.timeIntervalSince(started), status: Self.status(of: finished))
             }
         }
         // Stopping in the middle is a cancellation, not a network error.
@@ -160,17 +163,28 @@ enum OpenAIClient {
 
     /// A short request that isn't streamed, for chores in the background.
     /// Returns the text it wrote, and logs what it used as `purpose`.
-    static func respond(body: [String: Any], for purpose: AIPurpose) async throws -> String {
+    static func respond(body: [String: Any], for purpose: AIPurpose, kind: String? = nil) async throws -> String {
         var body = body
         body["stream"] = false
+        let started = Date.now
         let request = try responsesRequest(body: body)
         let (data, response) = try await perform { try await session.data(for: request) }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw OpenAIError(status: status, body: data) }
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         OpenAIUsage.recordResponse(json?["usage"] as? [String: Any], output: json?["output"] as? [[String: Any]] ?? [],
-                                   model: body["model"] as? String ?? choresModel, purpose: purpose, turn: nil)
+                                   model: body["model"] as? String ?? choresModel, purpose: purpose, turn: nil,
+                                   effort: (body["reasoning"] as? [String: Any])?["effort"] as? String,
+                                   elapsed: Date.now.timeIntervalSince(started), status: json.flatMap(Self.status(of:)), kind: kind)
         return outputText(of: json)
+    }
+
+    /// A response's status for the usage log: "completed", or why it's
+    /// incomplete ("incomplete: max_output_tokens").
+    private static func status(of response: [String: Any]) -> String? {
+        guard let status = response["status"] as? String else { return nil }
+        let reason = (response["incomplete_details"] as? [String: Any])?["reason"] as? String
+        return reason.map { "\(status): \($0)" } ?? status
     }
 
     private static func responsesRequest(body: [String: Any]) throws -> URLRequest {

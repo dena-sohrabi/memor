@@ -93,6 +93,12 @@ struct AIPrice: Sendable {
 }
 
 enum AIPricing {
+    /// The most tokens a model can read at once, where it's known: every
+    /// current Claude model takes 1M.
+    static func contextWindow(for model: String) -> Int? {
+        model.hasPrefix("claude-") ? 1_000_000 : nil
+    }
+
     /// Each web search, from either company: $10 per 1,000.
     static let webSearch = 0.01
     /// Each code workspace GPT opens to run code: $0.03.
@@ -210,6 +216,17 @@ struct AIUsageRecord: Codable, Identifiable, Equatable, Sendable {
     var webSearches = 0
     /// In US dollars, at list prices when it was made.
     var cost = 0.0
+    /// How hard it was asked to think ("low" to "max"), when that was set.
+    var effort: String?
+    /// Seconds from sending it to its last token.
+    var elapsed: Double?
+    /// Why it stopped: "end_turn", "tool_use", "max_tokens", "completed"…
+    var stopReason: String?
+    /// What kind of request, when it's more than its purpose: "keep-warm".
+    var kind: String?
+
+    /// Everything it read: the context the model had for it.
+    var context: Int { input + cachedInput + cacheWrite }
 
     var tokensIn: Int { input + cachedInput + cacheWrite + audioInput + audioCachedInput + imageInput }
     var tokensOut: Int { output + audioOutput + imageOutput }
@@ -347,8 +364,52 @@ final class AIUsageStore {
         guard record.tokensIn > 0 || record.tokensOut > 0 || record.seconds > 0 || record.webSearches > 0 else { return }
         records.append(record)
         allTime.add(record)
+        let today = entries(since: Calendar.current.startOfDay(for: .now)).reduce(0) { $0 + $1.cost }
+        let line = Self.describe(record) + " · today " + String(format: "$%.2f", today)
+        Self.log.notice("\(line, privacy: .public)")
         prune()
         saver.schedule(after: .seconds(2)) { [weak self] in self?.save() }
+    }
+
+    /// One line on a request, for the log: what it was for, the model and
+    /// effort, how much context it had (and how much came from the cache),
+    /// what came out, how long it took, why it stopped and what it cost.
+    /// Never what was said.
+    static func describe(_ record: AIUsageRecord) -> String {
+        func count(_ tokens: Int) -> String { AIUsageFormat.tokens(tokens) }
+        var parts = [record.kind.map { "\(record.purpose.rawValue) (\($0))" } ?? record.purpose.rawValue, record.model]
+        if let effort = record.effort { parts.append("effort \(effort)") }
+        if record.context > 0 {
+            var line = "context \(count(record.context))"
+            if let window = AIPricing.contextWindow(for: record.model) { line += " of \(count(window))" }
+            line += " (cache read \(count(record.cachedInput)), cache write \(count(record.cacheWrite)), uncached \(count(record.input)))"
+            if let above = AIPricing.text[record.model]?.longAbove, record.context > above {
+                line += ", long-prompt rate (over \(count(above)))"
+            }
+            parts.append(line)
+        }
+        if record.output > 0 {
+            parts.append("out \(count(record.output))" + (record.reasoning > 0 ? " (thinking \(count(record.reasoning)))" : ""))
+        }
+        if record.audioInput + record.audioCachedInput + record.audioOutput > 0 {
+            parts.append("audio in \(count(record.audioInput + record.audioCachedInput)), out \(count(record.audioOutput))")
+        }
+        if record.imageInput + record.imageOutput > 0 {
+            parts.append("image in \(count(record.imageInput)), out \(count(record.imageOutput))")
+        }
+        if record.seconds > 0 { parts.append(String(format: "%.0fs of audio or call", record.seconds)) }
+        if record.webSearches > 0 { parts.append("\(record.webSearches) web searches") }
+        if let elapsed = record.elapsed { parts.append(String(format: "took %.1fs", elapsed)) }
+        if let stop = record.stopReason { parts.append("stop \(stop)") }
+        parts.append(String(format: "$%.4f", record.cost))
+        if let turn = record.turn { parts.append("turn \(turn.uuidString.prefix(8))") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The requests for one message (her mind's turn), added up.
+    func turnTotals(_ turn: UUID) -> (requests: Int, cost: Double, lastContext: Int) {
+        let found = records.suffix(200).filter { $0.turn == turn }
+        return (found.count, found.reduce(0) { $0 + $1.cost }, found.last?.context ?? 0)
     }
 
     /// Starts counting afresh.
@@ -476,9 +537,12 @@ final class AIUsageStore {
 @MainActor
 final class ClaudeUsageMeter {
     private var record: AIUsageRecord
+    private let started = Date.now
 
-    init(model: String, purpose: AIPurpose, turn: UUID?) {
+    init(model: String, purpose: AIPurpose, turn: UUID?, effort: String? = nil, kind: String? = nil) {
         record = AIUsageRecord(purpose: purpose, model: model, turn: turn)
+        record.effort = effort
+        record.kind = kind
     }
 
     func read(_ event: [String: Any]) {
@@ -487,9 +551,11 @@ final class ClaudeUsageMeter {
             guard let message = event["message"] as? [String: Any] else { return }
             if let model = message["model"] as? String, !model.isEmpty { record.model = model }
             if let usage = message["usage"] as? [String: Any] { take(usage) }
+            if let stop = message["stop_reason"] as? String { record.stopReason = stop }
         case "message_delta":
             // Its counts are the totals so far.
             if let usage = event["usage"] as? [String: Any] { take(usage) }
+            if let stop = (event["delta"] as? [String: Any])?["stop_reason"] as? String { record.stopReason = stop }
         default:
             break
         }
@@ -507,6 +573,7 @@ final class ClaudeUsageMeter {
 
     func finish() {
         record.date = .now
+        record.elapsed = record.date.timeIntervalSince(started)
         record.cost = AIPricing.textCost(
             model: record.model, input: record.input, cachedInput: record.cachedInput,
             cacheWrite: record.cacheWrite, output: record.output, webSearches: record.webSearches
@@ -522,8 +589,13 @@ enum OpenAIUsage {
     /// A Responses API `usage` object (and the response's output, for the
     /// web searches in it), logged.
     @MainActor
-    static func recordResponse(_ usage: [String: Any]?, output: [[String: Any]], model: String, purpose: AIPurpose, turn: UUID?) {
+    static func recordResponse(_ usage: [String: Any]?, output: [[String: Any]], model: String, purpose: AIPurpose, turn: UUID?,
+                               effort: String? = nil, elapsed: Double? = nil, status: String? = nil, kind: String? = nil) {
         var record = AIUsageRecord(purpose: purpose, model: model, turn: turn)
+        record.kind = kind
+        record.effort = effort
+        record.elapsed = elapsed
+        record.stopReason = status
         let input = usage?["input_tokens"] as? Int ?? 0
         let cached = (usage?["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0
         record.input = max(input - cached, 0)
