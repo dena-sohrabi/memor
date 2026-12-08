@@ -119,12 +119,15 @@ struct PalBrainModel: Identifiable, Hashable, Sendable {
 /// circled, what she did on your pages lately, and what she remembers
 /// about them. So she
 /// always answers about what you're doing now, and the conversation itself
-/// is there for continuity. After half an hour without a message, a new
-/// talk starts; what mattered in the old one goes into her memory.
+/// is there for continuity. After ten quiet minutes a new talk starts;
+/// what mattered in the old one goes into her memory. A talk that grows
+/// long is summed up after one of her answers, and the summary takes the
+/// place of the messages it covers (Claude only).
 ///
 /// A talk's instructions and tools are fixed when it starts, and its
-/// history is only ever added to, kept exactly as it came back (thinking
-/// and tool calls included), as both APIs need.
+/// history is only ever added to (or summed up from the start), kept
+/// exactly as it came back (thinking and tool calls included), as both
+/// APIs need.
 @MainActor
 @Observable
 final class PalBrain {
@@ -254,6 +257,12 @@ final class PalBrain {
         var briefed: Set<UUID> = []
         /// What it cost so far, for the log.
         var cost = 0.0
+        /// How much she read for the last request of the last turn
+        /// (instructions and tools included), to know when to sum it up.
+        var lastContext = 0
+        /// Summaries that didn't come back in this talk. After two, it
+        /// isn't summed up again.
+        var compactionFailures = 0
     }
 
     /// What happens in her talks, for the console: talks starting and
@@ -307,16 +316,20 @@ final class PalBrain {
     /// where she stays quiet leaves no trace.
     @ObservationIgnored private var checkInStart: (pageChanges: Int, lastMessageAt: Date)?
 
-    private static let newTalkAfter: TimeInterval = 30 * 60
-    /// GPT's code workspace is thrown away after 20 minutes unused, and a
-    /// talk that points at a gone one fails. So a talk where GPT ran code
-    /// starts afresh after 15 quiet minutes (what mattered goes into her
-    /// memory, as with any new talk).
-    private static let newTalkAfterCode: TimeInterval = 15 * 60
+    /// After this long without a message or an answer, the next message
+    /// starts a new talk, so she doesn't carry an hour of old pages around
+    /// (what mattered goes into her memory). It's also shorter than the 20
+    /// minutes GPT keeps a code workspace, so a talk never points at a
+    /// gone one.
+    private static let newTalkAfter: TimeInterval = 10 * 60
 
-    /// GPT ran code in this talk.
-    private var usedGPTCode: Bool {
-        talk.mind == .openAI && history.contains { $0["type"] as? String == "code_interpreter_call" }
+    /// When she last finished an answer.
+    @ObservationIgnored private var lastAnswerAt = Date.distantPast
+
+    /// How long the talk has been quiet: since your last message, or her
+    /// last answer if that's later.
+    private var quietFor: TimeInterval {
+        Date.now.timeIntervalSince(max(lastMessageAt, lastAnswerAt))
     }
     /// With GPT, pictures stay in the last this many of your messages.
     private static let turnsWithPictures = 2
@@ -339,14 +352,13 @@ final class PalBrain {
         }
         guard !isWorking else { return }
         keepWarmTask?.cancel()
-        let idle = Date.now.timeIntervalSince(lastMessageAt)
+        let idle = quietFor
         // A talk keeps its model, so after you pick another one in Settings
         // (or a key is added or removed) the next message starts a new talk
         // with it, instead of carrying on with the old one.
         let modelChanged = talk.model?.id != PalBrainModel.current?.id
-        if !history.isEmpty, idle > Self.newTalkAfter || (idle > Self.newTalkAfterCode && usedGPTCode) || modelChanged {
-            let why = idle > Self.newTalkAfter ? "quiet for \(Int(idle / 60)) min"
-                : idle > Self.newTalkAfterCode && usedGPTCode ? "GPT's code workspace expired" : "another model was picked"
+        if !history.isEmpty, idle > Self.newTalkAfter || modelChanged {
+            let why = idle > Self.newTalkAfter ? "quiet for \(Int(idle / 60)) min" : "another model was picked"
             let ending = "Talk \(Self.short(talk.id)) ends: \(why)"
             Self.log.notice("\(ending, privacy: .public)")
             startNewTalk()
@@ -452,6 +464,9 @@ final class PalBrain {
     /// message begins a new talk.
     func startNewTalk() {
         keepWarmTask?.cancel()
+        compactionTask?.cancel()
+        compactionTask = nil
+        pendingCompaction = nil
         if !history.isEmpty {
             let ended = "Talk \(Self.short(talk.id)) ended after \(talk.userTurns) messages: " + String(format: "$%.3f", talk.cost)
             Self.log.notice("\(ended, privacy: .public)")
@@ -687,6 +702,7 @@ final class PalBrain {
             Self.log.notice("\(summary, privacy: .public)")
             if turnID == token {
                 talk.cost += totals.cost
+                if totals.lastContext > 0 { talk.lastContext = totals.lastContext }
                 isWorking = false
                 isCheckingIn = false
                 checkInStart = nil
@@ -695,6 +711,13 @@ final class PalBrain {
                 endLessons()
                 turnContext = nil
                 turnReplyID = nil
+                // A summary that came back while she answered goes in now;
+                // otherwise a talk that's grown long is summed up.
+                if pendingCompaction != nil {
+                    applyCompaction()
+                } else if outcome == "answered" {
+                    compactIfLong()
+                }
             }
         }
         let context = PalTools.Context(circle: circle) { [weak self] question, options in
@@ -802,6 +825,7 @@ final class PalBrain {
             return
         }
         outcome = "answered"
+        lastAnswerAt = .now
         finishedReplies += 1
         onReply?(replyParts.voicedReply, true)
         if messages.count - rememberedCount >= 12 { rememberTalk() }
@@ -1299,7 +1323,7 @@ final class PalBrain {
                       // background): the next message pays for it anyway.
                       Date.now.timeIntervalSince(self.lastClaudeRequestAt) < Self.cacheLifetime,
                       // The next message starts a new talk anyway.
-                      Date.now.timeIntervalSince(self.lastMessageAt) < Self.newTalkAfter else { return }
+                      self.quietFor < Self.newTalkAfter else { return }
                 guard UIApplication.shared.applicationState == .active else {
                     try? await Task.sleep(for: .seconds(15))
                     continue
@@ -1333,6 +1357,156 @@ final class PalBrain {
             }
             return false
         }
+    }
+
+    // MARK: Summing up a long talk
+
+    /// Once she reads this much for a request (her instructions and tools,
+    /// about 30K, included), the talk is summed up after her answer, and
+    /// the summary takes the place of the messages it covers. So every
+    /// later request reads less and answers sooner, and when the cache has
+    /// run out (Memor was in the background) writing it again costs less.
+    private static let compactAt = 70_000
+
+    /// The most the summary request may think and write.
+    private static let compactionMaxTokens = 32_000
+
+    @ObservationIgnored private var compactionTask: Task<Void, Never>?
+    /// A summary that came back. It goes in when she isn't answering.
+    @ObservationIgnored private var pendingCompaction: PendingCompaction?
+
+    private struct PendingCompaction {
+        /// The `compaction` block, exactly as it came back.
+        let block: [String: Any]
+        /// It sums up the first this many history items.
+        let covers: Int
+        /// Your messages up to then.
+        let turns: Int
+        let talkID: UUID
+        /// What the talk read before it, for the log.
+        let context: Int
+        let seconds: TimeInterval
+        let cost: Double
+    }
+
+    /// What the summary keeps. The summarizer is her (same model and
+    /// instructions), so it's written as notes to herself.
+    private static let compactionInstructions = """
+    Sum up this study talk so far, so it can go on from your summary instead of the full transcript. The summary replaces every message before it, including the pictures of pages, which will be gone; the next message brings fresh pictures of what's on screen, and what you remember about each notebook or PDF again. Don't call any tools. Reply with the summary text only.
+
+    Write it as notes to yourself, in the language the student uses with you (keep terms in the language they appeared in). Keep everything you'd need to carry on without a seam:
+    - What they're studying: the subject, the notebook or PDF and the pages or sections you worked on (with the short ids used in the messages), and where they are now.
+    - What you explained or taught, how far you got, and what's left: the key points, definitions, formulas, worked steps, results and numbers exactly as you gave them, so later answers agree with them.
+    - What they understood, what they got wrong or stayed confused about, and how you could tell.
+    - Their open questions and requests, and anything you said you'd do next.
+    - How they asked you to work in this talk (where to write or not, how much, which language, a format), as instructions that still apply, if they do.
+    - What you put on their pages: what it was, on which page and where (ids and places as the tool results gave them), so they can refer to it ("make that green", "move it up") and you can find it.
+    - Anything else from the talk they'd expect you to remember a few minutes from now.
+
+    Leave out greetings, small talk, and what's already in your instructions. Be complete rather than short: a long talk can need a long summary.
+    """
+
+    /// Sums up the talk in the background if it's grown long. Her answer
+    /// is already showing; the summary goes in when it's back, or after
+    /// her answer to a message you send meanwhile.
+    private func compactIfLong() {
+        guard talk.mind == .claude, talk.lastContext >= Self.compactAt, talk.compactionFailures < 2,
+              compactionTask == nil, pendingCompaction == nil,
+              // A finished answer, not a tool call waiting for its result.
+              history.last?["role"] as? String == "assistant" else { return }
+        let covers = history.count
+        let turns = talk.userTurns
+        let talkID = talk.id
+        let context = talk.lastContext
+        let starting = "Talk \(Self.short(talkID)) reads \(AIUsageFormat.tokens(context)): summing up its \(covers) items"
+        Self.log.notice("\(starting, privacy: .public)")
+        compactionTask = Task { [weak self] in
+            guard let self, self.talk.id == talkID, self.history.count >= covers else { return }
+            // The same model, instructions, tools and thinking as the talk,
+            // so it reads the talk from the cache.
+            var body = self.claudeBody(effort: Self.talkEffort, messages: Array(self.history.prefix(covers)))
+            body["max_tokens"] = Self.compactionMaxTokens
+            body.removeValue(forKey: "fallbacks")
+            body["compaction"] = ["type": "summarize", "instructions": Self.compactionInstructions]
+            let tag = UUID()
+            let began = Date.now
+            var block: [String: Any]?
+            var stopReason: String?
+            var failure: Error?
+            do {
+                // Streamed, so a long summary doesn't time out. The block
+                // comes whole, in its start event.
+                try await ClaudeClient.stream(body: body, for: .brain, turn: tag) { event in
+                    switch event["type"] as? String {
+                    case "content_block_start":
+                        if let found = event["content_block"] as? [String: Any], found["type"] as? String == "compaction" {
+                            block = found
+                        }
+                    case "message_delta":
+                        if let reason = (event["delta"] as? [String: Any])?["stop_reason"] as? String { stopReason = reason }
+                    default:
+                        break
+                    }
+                }
+            } catch {
+                failure = error
+            }
+            guard self.talk.id == talkID, !Task.isCancelled else { return }
+            self.compactionTask = nil
+            let cost = AIUsageStore.shared.turnTotals(tag).cost
+            self.talk.cost += cost
+            let name = Self.short(talkID)
+            if let failure {
+                // A busy or unreachable API: try again after her next answer.
+                if let error = failure as? ClaudeError {
+                    switch error {
+                    case .overloaded, .rateLimited, .network: break
+                    default: self.talk.compactionFailures += 1
+                    }
+                } else {
+                    self.talk.compactionFailures += 1
+                }
+                let reason = failure.localizedDescription
+                Self.log.error("Talk \(name, privacy: .public) wasn't summed up: \(reason, privacy: .public)")
+                return
+            }
+            guard stopReason == "compaction", let block, block["content"] is String else {
+                self.talk.compactionFailures += 1
+                let reason = stopReason ?? "none"
+                Self.log.error("Talk \(name, privacy: .public) wasn't summed up: no summary came back (stop reason \(reason, privacy: .public))")
+                return
+            }
+            self.pendingCompaction = PendingCompaction(
+                block: block, covers: covers, turns: turns, talkID: talkID,
+                context: context, seconds: Date.now.timeIntervalSince(began), cost: cost
+            )
+            if !self.isWorking { self.applyCompaction() }
+        }
+    }
+
+    /// Puts the summary in place of the messages it covers. What came
+    /// after them (a message you sent while it was being written, and her
+    /// answer) stays after it, as it was.
+    private func applyCompaction() {
+        guard let pending = pendingCompaction else { return }
+        pendingCompaction = nil
+        guard pending.talkID == talk.id, history.count >= pending.covers else { return }
+        let kept = history.count - pending.covers
+        let summary: [String: Any] = ["role": "assistant", "content": [pending.block]]
+        history = [summary] + history[pending.covers...]
+        // The pictures and memory notes it covered are gone from the talk,
+        // so the next message brings them again.
+        talk.seen = talk.seen.filter { $0.value.turn > pending.turns }
+        talk.briefed = []
+        talk.lastContext = 0
+        // Claude hasn't cached the summed-up talk yet (the next message
+        // writes it, far smaller), so there's nothing to keep warm.
+        keepWarmTask?.cancel()
+        let characters = (pending.block["content"] as? String)?.count ?? 0
+        let line = "Talk \(Self.short(talk.id)) summed up in " + String(format: "%.0fs", pending.seconds)
+            + ": \(AIUsageFormat.tokens(pending.context)) read before, \(pending.covers) items became a summary of \(characters) characters, \(kept) kept after it, "
+            + String(format: "$%.4f", pending.cost)
+        Self.log.notice("\(line, privacy: .public)")
     }
 
     // MARK: History items

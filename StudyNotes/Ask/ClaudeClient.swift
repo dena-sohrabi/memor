@@ -24,8 +24,9 @@ enum ClaudeClient {
     /// controls that let a reply's thinking be dropped rather than fail the
     /// request if the history ever doesn't match, and effort notes in a
     /// talk (a turn said out loud is answered at a lower effort without the
-    /// cache starting over).
-    private static let betas = "server-side-fallback-2026-07-01,thinking-binding-controls-2026-08-01,mid-conversation-output-config-2026-07-01"
+    /// cache starting over), and compaction on demand (a long talk
+    /// summed up into one block that takes the place of its messages).
+    private static let betas = "server-side-fallback-2026-07-01,thinking-binding-controls-2026-08-01,mid-conversation-output-config-2026-07-01,compact-2026-09-04"
     private static let messagesURL = URL(string: "https://api.anthropic.com/v1/messages")!
     private static let modelsURL = URL(string: "https://api.anthropic.com/v1/models")!
 
@@ -86,9 +87,11 @@ enum ClaudeClient {
         return (body["output_config"] as? [String: Any])?["effort"] as? String ?? "default"
     }
 
-    /// "keep-warm" for a request that only keeps the cache (`max_tokens` 0).
+    /// "keep-warm" for a request that only keeps the cache (`max_tokens`
+    /// 0), "compaction" for one that sums up the talk.
     private static func kind(of body: [String: Any]) -> String? {
-        body["max_tokens"] as? Int == 0 ? "keep-warm" : nil
+        if body["compaction"] != nil { return "compaction" }
+        return body["max_tokens"] as? Int == 0 ? "keep-warm" : nil
     }
 
     private static func messagesRequest(body: Data) throws -> URLRequest {

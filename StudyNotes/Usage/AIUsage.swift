@@ -569,6 +569,16 @@ final class ClaudeUsageMeter {
         if let tools = usage["server_tool_use"] as? [String: Any], let searches = tools["web_search_requests"] as? Int {
             record.webSearches = searches
         }
+        // A compaction (a talk summed up) reports what it used per call,
+        // with zeros on top.
+        if usage["input_tokens"] as? Int ?? 0 == 0, usage["output_tokens"] as? Int ?? 0 == 0,
+           let iterations = usage["iterations"] as? [[String: Any]], !iterations.isEmpty {
+            func sum(_ key: String) -> Int { iterations.reduce(0) { $0 + ($1[key] as? Int ?? 0) } }
+            record.input = sum("input_tokens")
+            record.cachedInput = sum("cache_read_input_tokens")
+            record.cacheWrite = sum("cache_creation_input_tokens")
+            record.output = sum("output_tokens")
+        }
     }
 
     func finish() {
