@@ -73,8 +73,10 @@ final class Pal {
     /// was set up or removed, in Settings. Your next message starts a new
     /// talk with it (`PalBrain.send`).
     func keyChanged() {
-        hasKey = PalMind.current != nil
-        hasLiveCalls = LiveServerStore.isSetUp
+        let hasKey = PalMind.current != nil
+        let hasLiveCalls = LiveServerStore.isSetUp
+        if hasKey != self.hasKey { self.hasKey = hasKey }
+        if hasLiveCalls != self.hasLiveCalls { self.hasLiveCalls = hasLiveCalls }
     }
 
     /// A message, on its way to her.
@@ -212,6 +214,15 @@ final class Pal {
         }
         UNUserNotificationCenter.current().delegate = PalNotificationDelegate.shared
         checkIns.start(for: self)
+        // The keys are only readable while the iPad is unlocked, and iCloud
+        // can wake Memor while it's locked, so she'd think there's no key
+        // and every tap would open Settings. Look again once it's unlocked
+        // and whenever Memor comes to the front.
+        for name in [UIApplication.protectedDataDidBecomeAvailableNotification, UIApplication.didBecomeActiveNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { Pal.shared.keyChanged() }
+            }
+        }
     }
 
     // MARK: Talking

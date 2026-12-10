@@ -425,6 +425,8 @@ struct PalOverlay: View {
             pal.endCall()
             return
         }
+        // Look again first: a key she couldn't read before may be there now.
+        if !pal.hasKey { pal.keyChanged() }
         guard pal.hasKey else {
             showsSettings = true
             return
