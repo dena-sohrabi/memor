@@ -31,6 +31,9 @@ struct PalCircle: Equatable {
     let rect: CGRect
     /// The circled area, as JPEG.
     let image: Data
+    /// The text layer under the lasso, when the PDF has one. The image
+    /// remains authoritative for reading order, signs and superscripts.
+    var printedText: String? = nil
 }
 
 /// Where on a page to do something: on a PDF, which of its pages (from

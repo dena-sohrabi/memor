@@ -458,7 +458,7 @@ final class StudyPalSpeaker {
     /// The first natural break, so she can start before a whole sentence is
     /// in: after a comma, semicolon, colon or dash (or Persian "،" or "؛")
     /// followed by a space, once there are at least five words to say.
-    private static func firstBreak(in text: Substring) -> Substring.Index? {
+    static func firstBreak(in text: Substring) -> Substring.Index? {
         var words = 0
         var index = text.startIndex
         while index < text.endIndex {

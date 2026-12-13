@@ -18,6 +18,7 @@ final class PracticeCenter {
         let title: String
         var index: Int
         var count: Int
+        var question: String
         var answeredCurrent: Bool
         var isFinished: Bool
     }
@@ -48,7 +49,7 @@ final class PracticeCenter {
             return "- On their screen: the results of the quiz “\(sheet.title)” (practice_id \(sheet.id.uuidString)), which they finished."
         }
         let state = sheet.answeredCurrent ? "they've answered it" : "they haven't answered it yet, so don't give the answer away unless they ask for it (a hint is fine)"
-        return "- On their screen: the quiz “\(sheet.title)” (practice_id \(sheet.id.uuidString)) you made, on question \(sheet.index + 1) of \(sheet.count); \(state). get_practice_answers shows the questions and their answers so far."
+        return "- On their screen: the quiz “\(sheet.title)” (practice_id \(sheet.id.uuidString)) you made, on question \(sheet.index + 1) of \(sheet.count); \(state). The current question as displayed follows. Use get_practice_answers for their submitted work or other questions.\n\(sheet.question)"
     }
 
     // MARK: Finding

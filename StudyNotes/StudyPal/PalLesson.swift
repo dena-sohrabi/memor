@@ -73,6 +73,7 @@ final class PalLesson {
     private var player: Task<Void, Never>?
     private var motion: PalMotionView?
     private var narrative: Task<Void, Never>?
+    private var opening: PalLessonClock?
     private var wordsPerSecond = 2.8
     private var nextStep: CheckedContinuation<Void, Never>?
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -136,7 +137,15 @@ final class PalLesson {
     /// One new fragment. Each step starts as soon as it's complete.
     func feed(_ json: String) {
         guard !isInputComplete, !isStopped else { return }
-        for object in scanner.feed(json) { add(object) }
+        let found = scanner.feed(json)
+        // A large first diagram may take seconds to stream. Only release
+        // complete speech here. No tool runs until its entire step arrives.
+        if received == 0, found.isEmpty, opening == nil, let line = scanner.openingLine {
+            hasStarted = true
+            voice.show(line)
+            opening = narrate(line)
+        }
+        for object in found { add(object) }
     }
 
     /// All of the input is in. Steps the stream didn't give one by one come
@@ -188,7 +197,7 @@ final class PalLesson {
             if played < steps.count {
                 hasStarted = true
                 let ready = steps[played...].prefix(3).map { ($0.say, $0.tool == Self.turnTool) }
-                let count = spoken ? PalLessonClock.count(ready) : 1
+                let count = spoken && opening == nil ? PalLessonClock.count(ready) : 1
                 await perform(Array(steps[played..<(played+count)]))
             } else if isInputComplete {
                 break
@@ -242,14 +251,8 @@ final class PalLesson {
         return .text(lines.joined(separator: "\n"), isError: hasFailure && !changedPage, changedPage: changedPage)
     }
 
-    /// The first available step starts immediately. While it plays, the
-    /// scanner prepares the next group. Grouping avoids a voice round trip
-    /// per label, and the board still reveals each idea separately.
-    private func perform(_ group: [Step]) async {
-        let line = group.map(\.say).joined(separator: " ")
+    private func narrate(_ line: String) -> PalLessonClock {
         let clock = PalLessonClock()
-        let weight = group.reduce(0) { $0 + PalLessonClock.weight($1.say) }
-        var offset = 0.0
         if !line.isEmpty && spoken {
             narrative = Task { [weak self] in
                 defer { clock.finish() }
@@ -257,6 +260,16 @@ final class PalLesson {
                 _ = await voice.say(line, clock)
             }
         } else { clock.finish() }
+        return clock
+    }
+
+    private func perform(_ group: [Step]) async {
+        let line = group.map(\.say).joined(separator: " ")
+        let started = opening
+        opening = nil
+        let clock = started ?? narrate(line)
+        let weight = group.reduce(0) { $0 + PalLessonClock.weight($1.say) }
+        var offset = 0.0
         for step in group {
             let seconds = PalLessonClock.weight(step.say) / wordsPerSecond
             // Prefer the exact duration once the synthesizer has finished.
@@ -270,12 +283,12 @@ final class PalLesson {
             }
             guard !isStopped else { return }
             let number = played + 1
-            if !step.say.isEmpty { voice.show(step.say) }
+            if started == nil, !step.say.isEmpty { voice.show(step.say) }
             if step.tool == nil {
                 PalTrace.record(.step(number: number, say: step.say, tool: nil, arguments: nil))
             } else {
                 let length = clock.total.map { $0 * PalLessonClock.weight(step.say) / max(1, weight) } ?? seconds
-                PalHand.shared.paceTarget = spoken ? min(5.5, max(0.55, length * 0.86)) : nil
+                PalHand.shared.paceTarget = spoken ? min(5.5, max(0.55, (length - (started == nil ? 0 : clock.seconds)) * 0.86)) : nil
                 await act(step, number: number)
                 PalHand.shared.paceTarget = nil
             }
@@ -503,7 +516,7 @@ final class PalLesson {
             turnedTo = page
             if let circle = book.circle {
                 // What they circled, on the page as it's open now.
-                context.circle = PalCircle(pageID: page.palPageID, pageIndex: circle.pageIndex, rect: circle.rect, image: circle.image)
+                context.circle = PalCircle(pageID: page.palPageID, pageIndex: circle.pageIndex, rect: circle.rect, image: circle.image, printedText: circle.printedText)
             }
             // Back where they were: what they circled, or what she last
             // put there.
@@ -672,6 +685,22 @@ struct PalStepScanner {
     private var stepsDepth: Int?
     private var isPastSteps = false
     private var stepBytes: [UInt8] = []
+    private var firstStep = true
+    private(set) var openingLine: String?
+
+    /// At a closing quote, the partial first object can be valid JSON
+    /// with a single brace added. This handles escapes and ignores nested
+    /// labels. Bound speculative parsing only, never the actual tool input.
+    private mutating func readOpeningLine() {
+        guard firstStep, openingLine == nil, let stepsDepth, depth == stepsDepth + 1,
+              !stepBytes.isEmpty, stepBytes.count <= 4096 else { return }
+        var data = Data(stepBytes)
+        data.append(UInt8(ascii: "}"))
+        guard let step = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let line = (step["say"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !line.isEmpty else { return }
+        openingLine = line
+    }
 
     /// The provider emits deltas. Keep only the unfinished step, even
     /// when an escape sequence or a nested array crosses a chunk boundary.
@@ -687,6 +716,7 @@ struct PalStepScanner {
                     escaped = true
                 } else if byte == UInt8(ascii: "\"") {
                     inString = false
+                    readOpeningLine()
                     if readingTopString {
                         readingTopString = false
                         lastTopString = String(decoding: topString, as: UTF8.self)
@@ -715,6 +745,7 @@ struct PalStepScanner {
                 depth -= 1
                 if byte == UInt8(ascii: "}"), let stepsDepth, depth == stepsDepth, !stepBytes.isEmpty {
                     let object = (try? JSONSerialization.jsonObject(with: Data(stepBytes))) as? [String: Any]
+                    firstStep = false
                     found.append(object ?? [:])
                     stepBytes.removeAll(keepingCapacity: true)
                 }

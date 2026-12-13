@@ -8,7 +8,7 @@ precondition(effort("Hello!") == "low")
 precondition(effort("make it red") == "low")
 precondition(effort("این رو حل کن") == "high")
 precondition(effort("Solve this step by step", circle: true) == "high")
-precondition(effort("why?") == "medium" && effort("", circle: true) == "medium")
+precondition(effort("why?") == "high" && effort("", circle: true) == "high")
 precondition(effort("solve", checkIn: true) == "low")
 precondition(PalEffortJudge.outputLimit(effort: "high", checkIn: true) == 2_048)
 
@@ -62,17 +62,52 @@ precondition(reversed.final == "")
 precondition(PalSpeechTerms.words(in: "pH, ATP, DNA, Na+, CO₂ and Ca²⁺ 1234") == ["pH", "ATP", "DNA", "Na+", "CO₂", "Ca²⁺"])
 print("Live handoff timing, corrections, recording commits and speech terms passed")
 
-var budget = PalTurnBudget(checkIn: false)
-for round in 1...12 {
-    precondition(budget.shouldStop(rounds: round, failedTools: []) == (round == 12))
+for example in ["Which statement is NOT always true?", "What is true only if y > 0?",
+                "کدام گزینه نادرست است؟", "چند مورد درست است؟", "گزینهٔ ب؟", "B?", "نه، دومی",
+                "Explain this", "Check again", "Explain why the marked answer is wrong",
+                "What is the least possible value?", "Can both be true?", "Make a quiz",
+                "Explain the answer even if the key says C", "Recheck your last answer"] {
+    precondition(effort(example) == "high", example)
 }
-var failures = PalTurnBudget(checkIn: false)
-for (index, names) in [["look_at"], ["look_at"], [], ["mark"], ["mark"], ["mark"]].enumerated() {
-    precondition(failures.shouldStop(rounds: index + 1, failedTools: names) == (index == 5))
+precondition(effort("Define osmosis") == "low")
+precondition(effort("What does ATP mean?") == "low")
+precondition(effort("Explain osmosis") == "medium")
+precondition(effort("اسمز یعنی چی؟") == "low")
+precondition(effort("شتاب چیه؟") == "medium")
+precondition(PalEffortJudge.effort(for: "Explain osmosis", circled: false, checkIn: false, note: false, practice: true).effort == "high")
+precondition(PalEffortJudge.effort(for: "Finished", circled: false, checkIn: false, note: true).effort == "high")
+precondition(PalEffortJudge.effort(for: "what is the reason?", circled: false, checkIn: false, note: false, followingProblem: true).effort == "high")
+print("Reasoning, ambiguous questions, grading and routine requests passed")
+
+do {
+    let items = ["−4 m/s", "4 m/s", "4 m/s²", "−4 m/s²"]
+    precondition(PalQuestion.consistent(options: items, index: 2, answer: "4  m/s²"))
+    for wrong in ["4 m/s", "−4 m/s²", "4 M/s²"] {
+        precondition(!PalQuestion.consistent(options: items, index: 2, answer: wrong))
+    }
+    precondition(!PalQuestion.consistent(options: ["A", "", "B"], index: 1, answer: "B"))
+    precondition(!PalQuestion.consistent(options: ["pH", " pH "], index: 0, answer: "pH"))
+    let visible = PalQuestion.evidence(prompt: "کدام گزینه نادرست است؟", options: items) {
+        ["۱","۲","۳","۴"][$0]
+    }
+    precondition(visible.contains("[۳] 4 m/s²") && !visible.contains("correct"))
 }
-var checkIn = PalTurnBudget(checkIn: true)
-precondition(checkIn.shouldStop(rounds: 3, failedTools: []))
-print("Effort and round budgets passed")
+print("Option positions, signs, units, blank entries, duplicates and Persian labels passed")
+
+do {
+    var fast = PalLiveTranscript()
+    fast.append("Not the second one", end: 800, now: at(0))
+    precondition(fast.delegate("onTime", offset: 800, now: at(300)))
+    precondition(fast.take(now: at(300))?.text == "Not the second one")
+    var delayed = PalLiveTranscript()
+    delayed.append("Option", end: 800, now: at(0))
+    precondition(delayed.delegate("lagging", offset: 905, now: at(500)))
+    precondition(delayed.take(now: at(640)) == nil)
+    delayed.append(" C", end: 920, now: at(650))
+    precondition(delayed.take(now: at(680)) == nil)
+    precondition(delayed.take(now: at(730))?.text == "Option C")
+}
+print("Immediate covered handoff and delayed final choice passed")
 
 let words = PalMemorySearch.terms("pH")
 precondition(PalMemorySearch.score("phosphorus", words: words) == 0)
@@ -101,6 +136,24 @@ for width in [1, 7, 100, 100_000] {
     precondition(read == lines)
 }
 print("Streamed lesson parsing passed at 4 fragment sizes")
+
+do {
+    var scanner = PalStepScanner()
+    let prefix = #"{"steps":[{"say":"گزینه \"ب\" درست"#
+    for char in prefix {
+        precondition(scanner.feed(String(char)).isEmpty && scanner.openingLine == nil)
+    }
+    precondition(scanner.feed(#" نیست.","tool":"draw","input":{"strokes":["#).isEmpty)
+    precondition(scanner.openingLine == "گزینه \"ب\" درست نیست.")
+    let final = scanner.feed(#""M 0 0 L 20 30"]}}]}"#)
+    precondition(final.count == 1 && final.first?["say"] as? String == scanner.openingLine)
+    var nested = PalStepScanner()
+    precondition(nested.feed(#"{"steps":[{"input":{"say":"ignore"},"tool":"draw","#).isEmpty)
+    precondition(nested.openingLine == nil)
+    precondition(nested.feed(#""say":"Use the slope.""#).isEmpty)
+    precondition(nested.openingLine == "Use the slope.")
+}
+print("Early lesson speech without partial tools or nested speech passed")
 
 var history: [PalGPTContext.Item] = []
 for i in 1...17 {

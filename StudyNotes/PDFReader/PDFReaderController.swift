@@ -270,7 +270,10 @@ final class PDFReaderController: UIViewController {
             // From PDF space (y grows up) to page points from the top-left.
             area = pdfView.convert(view.convert(rect, to: pdfView), to: page).applying(page.shownTransform)
         }
-        Pal.shared.circled(PalCircle(pageID: palPageID, pageIndex: pageIndex, rect: area, image: jpeg))
+        let nativeRect = pdfView.convert(view.convert(rect, to: pdfView), to: page)
+        let selected = page.selection(for: nativeRect)?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        Pal.shared.circled(PalCircle(pageID: palPageID, pageIndex: pageIndex, rect: area,
+                                     image: jpeg, printedText: selected))
     }
 
     func setPageSidebarVisible(_ visible: Bool) {

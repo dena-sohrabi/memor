@@ -281,6 +281,12 @@ final class Pal {
         }
     }
 
+    func recheck(_ message: PalBrain.Message) {
+        guard attachedCircle == nil, let review = brain.reviewRequest(for: message) else { return }
+        attachedCircle = review.circle
+        send(review.text)
+    }
+
     /// Try Again, read aloud if the message was a voice message (said in
     /// the call, if one's on).
     func retry() {
@@ -445,7 +451,12 @@ final class Pal {
     private func sayInCall(_ text: String, _ reply: CallReply, all: Bool) {
         guard call.isOn, text.count > callSaid else { return }
         let rest = String(text.dropFirst(callSaid))
-        let piece = all ? rest : Self.wholeSentences(of: rest)
+        var piece = all ? rest : Self.wholeSentences(of: rest)
+        // The first complete clause can play while the rest of a long
+        // sentence streams. Later pieces wait for sentence boundaries.
+        if !all, callSaid == 0, piece.isEmpty, let end = StudyPalSpeaker.firstBreak(in: rest[...]) {
+            piece = String(rest[..<end])
+        }
         guard !piece.isEmpty else { return }
         callSaid += piece.count
         guard !piece.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }

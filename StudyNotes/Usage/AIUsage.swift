@@ -411,8 +411,14 @@ final class AIUsageStore {
 
     /// The requests for one message (her mind's turn), added up.
     func turnTotals(_ turn: UUID) -> (requests: Int, cost: Double, lastContext: Int, output: Int) {
-        let found = records.suffix(200).filter { $0.turn == turn }
-        return (found.count, found.reduce(0) { $0 + $1.cost }, found.last?.context ?? 0, found.reduce(0) { $0 + $1.output })
+        var total = (requests: 0, cost: 0.0, lastContext: 0, output: 0)
+        for record in records where record.turn == turn {
+            total.requests += 1
+            total.cost += record.cost
+            total.lastContext = record.context
+            total.output += record.output
+        }
+        return total
     }
 
     /// Starts counting afresh.

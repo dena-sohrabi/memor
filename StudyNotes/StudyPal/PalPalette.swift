@@ -36,6 +36,9 @@ struct PalPalette: View {
         .frame(width: 380)
         .glassEffect(.regular, in: .rect(cornerRadius: 28))
         .shadow(color: .black.opacity(0.12), radius: 16, y: 4)
+        .onChange(of: draft.isEmpty) { _, empty in
+            if !empty, !brain.isWorking { brain.preparePage() }
+        }
         .onChange(of: isTyping) { _, typing in
             // Typing takes over from talking.
             if typing, pal.listener.isListening { pal.cancelRecording() }
@@ -63,6 +66,13 @@ struct PalPalette: View {
                 .font(.headline)
                 .lineLimit(1)
             Spacer()
+            if brain.isWorking, brain.runningCost > 0 {
+                Text(brain.runningCost < 0.01 ? "<$0.01" : String(format: "$%.2f", brain.runningCost))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Estimated tutor cost so far")
+                    .accessibilityValue(String(format: "$%.3f", brain.runningCost))
+            }
             iconButton("square.and.pencil", label: "New Topic") {
                 draft = ""
                 pal.startNewTopic()
@@ -123,6 +133,8 @@ struct PalPalette: View {
                         PalMessageView(
                             message: message,
                             isFinished: isFinished(message),
+                            canRecheck: brain.reviewableReply == message.id && !brain.isWorking && pal.attachedCircle == nil,
+                            onRecheck: { pal.recheck(message) },
                             onPutOnPage: {
                                 pal.send("Put the key points of that on my page, where they belong and the way my notes are written.")
                             }
@@ -255,7 +267,7 @@ struct PalPalette: View {
                     .background(.background.opacity(0.6), in: .rect(cornerRadius: 20))
                 PalMicButton(style: .inline)
                     .disabled(!pal.hasKey)
-                if brain.isWorking, draft.isEmpty {
+                if brain.isWorking {
                     Button { pal.interrupt() } label: {
                         Image(systemName: "stop.circle.fill")
                             .font(.system(size: 30))
@@ -263,7 +275,8 @@ struct PalPalette: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
                     .accessibilityLabel("Stop")
-                } else {
+                }
+                if !brain.isWorking || canSend {
                     Button(action: send) {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 30))
@@ -330,6 +343,8 @@ enum PalKeyboard {
 private struct PalMessageView: View {
     let message: PalBrain.Message
     let isFinished: Bool
+    let canRecheck: Bool
+    let onRecheck: () -> Void
     let onPutOnPage: () -> Void
 
     var body: some View {
@@ -368,8 +383,15 @@ private struct PalMessageView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if isFinished {
-                    Button(action: onPutOnPage) {
-                        Label("Put It on My Page", systemImage: "text.badge.plus")
+                    HStack(spacing: 18) {
+                        Button(action: onPutOnPage) {
+                            Label("Put It on My Page", systemImage: "text.badge.plus")
+                        }
+                        if canRecheck {
+                            Button(action: onRecheck) {
+                                Label("Recheck", systemImage: "checkmark.magnifyingglass")
+                            }
+                        }
                     }
                     .font(.footnote.weight(.medium))
                     .buttonStyle(.borderless)
@@ -540,6 +562,9 @@ struct PalComposeBar: View {
                     .contentShape(.rect(cornerRadius: 23))
                     .onTapGesture(perform: onNeedsKey)
             }
+        }
+        .onChange(of: draft.isEmpty) { _, empty in
+            if !empty, !pal.brain.isWorking { pal.brain.preparePage() }
         }
         .onChange(of: pal.typingRequests) { isFocused = true }
     }

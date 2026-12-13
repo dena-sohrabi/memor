@@ -471,7 +471,7 @@ final class PalCall {
                     onDelegate?(request.id, request.text)
                     return
                 }
-                try? await Task.sleep(for: .milliseconds(50))
+                try? await Task.sleep(for: .milliseconds(20))
             }
         }
     }

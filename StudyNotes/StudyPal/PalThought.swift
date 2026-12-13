@@ -22,7 +22,6 @@ struct PalThought: View {
             }
             cloud
         }
-        .allowsHitTesting(false)
         .task { await popOut() }
     }
 
@@ -34,14 +33,24 @@ struct PalThought: View {
             .scaleEffect(popped > index ? 1 : 0.01)
             .opacity(popped > index ? 1 : 0)
             .modifier(PalBob(delay: Double(index) * 0.12))
+            .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
 
     private var cloud: some View {
-        ZStack {
+        HStack(spacing: 8) {
             PalStatusLine(activity: activity)
                 .id(activity)
                 .transition(.opacity)
+                .allowsHitTesting(false)
+            Button { Pal.shared.interrupt() } label: {
+                Image(systemName: "stop.circle.fill")
+                    .font(.title2)
+                    .frame(width: 32, height: 32)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop answering")
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 17)

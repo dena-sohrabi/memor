@@ -46,11 +46,15 @@ struct PalLiveTranscript {
         let end = turn.last(where: { $0.end != nil })?.end
         if now - pending.started < .milliseconds(1_200) {
             guard let last = turn.last else { return nil }
-            // A pause before the handoff is no evidence the tail arrived.
+            // Only a timestamp covering the handoff can credit time already
+            // spent waiting. For a lagging or untimed tail, preserve the
+            // full grace period so a late "not" or option isn't dropped.
             let quiet = now - max(last.arrived, pending.started)
-            if let end, let offset = pending.offset {
-                guard end >= offset - 250,
-                      quiet >= (end >= offset ? .milliseconds(100) : .milliseconds(350)) else { return nil }
+            if let end = last.end, let offset = pending.offset {
+                guard end >= offset - 250 else { return nil }
+                if end >= offset {
+                    guard now - last.arrived >= .milliseconds(75) else { return nil }
+                } else if quiet < .milliseconds(350) { return nil }
             } else if quiet < .milliseconds(350) {
                 return nil
             }

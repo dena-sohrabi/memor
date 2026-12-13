@@ -168,6 +168,28 @@ final class PalBrain {
 
     private(set) var messages: [Message] = []
     private(set) var isWorking = false
+    /// Cost of completed tutor requests in this answer, never a spending cap.
+    private(set) var runningCost = 0.0
+    private(set) var reviewableReply: Message.ID?
+    @ObservationIgnored private var reviewSource: Retry?
+
+    /// If the talk has expired, the original question would otherwise
+    /// disappear just as the recheck is sent. Keep only the latest source.
+    func reviewRequest(for message: Message) -> (text: String, circle: PalCircle?)? {
+        guard !isWorking, message.id == reviewableReply, let source = reviewSource else { return nil }
+        let persian = PalSpeechStyle.prefersPersian || PalSpeechStyle.isPersian(message.text)
+        var prompt = persian
+            ? "سؤال قبلی رو از اول و مستقل از جواب قبلیت بررسی کن. دلیل اصلی رو بگو و اگه اشتباه کردی درستش کن. چیزی روی صفحه تغییر نده."
+            : "Recheck the previous question from the original evidence. Solve independently, explain the decisive point and correct any mistake. Leave the page unchanged."
+        let newTalk = quietFor > Self.newTalkAfter || talk.model?.id != PalBrainModel.current?.id ||
+            talk.memoryEnabled != PalMemoryStore.isOn || (talk.memoryEnabled && talk.deletionRevision != PalMemoryStore.shared.deletionRevision)
+        if newTalk {
+            prompt += (persian ? "\n\nسؤال قبلی\n" : "\n\nOriginal question\n") + source.text
+            prompt += (persian ? "\n\nپاسخ قبلی\n" : "\n\nPrevious answer\n") + message.text
+        }
+        return (prompt, newTalk ? source.circle : nil)
+    }
+    @ObservationIgnored private var firstReplyAt: Date?
     /// What she's doing with a tool right now ("Creating an image…").
     private(set) var status: PalActivity?
     private(set) var errorText: String?
@@ -253,6 +275,7 @@ final class PalBrain {
         var items: [UUID: String] = [:]
         /// How many messages you've sent in it.
         var userTurns = 0
+        var lastWasProblem = false
         /// Which version of each page she last saw a picture of, and in
         /// which of your messages.
         var seen: [UUID: (version: Int, turn: Int)] = [:]
@@ -389,7 +412,13 @@ final class PalBrain {
         messages.append(Message(role: .student, text: text, circled: circle?.image, wasSpoken: spoken, isCheckIn: checkIn, isNote: note))
         let before = talk
         talk.userTurns += 1
-        let parts = content(for: text, circle: circle, spoken: spoken, checkIn: checkIn, note: note)
+        let verdict = PalEffortJudge.effort(for: text, circled: circle != nil, checkIn: checkIn, note: note,
+                                            practice: PracticeCenter.shared.onScreen != nil,
+                                            followingProblem: talk.lastWasProblem)
+        if !checkIn { talk.lastWasProblem = verdict.effort == PalEffortJudge.hard }
+        let parts: [Part] = PalEffortJudge.greetingOnly(text, circled: circle != nil, checkIn: checkIn, note: note)
+            ? [.text("Their message: " + text)]
+            : content(for: text, circle: circle, spoken: spoken, checkIn: checkIn, note: note)
         if PalTrace.isOn {
             let words = parts.compactMap { part -> String? in
                 if case .text(let text) = part { return text }
@@ -404,35 +433,31 @@ final class PalBrain {
         let historyCount = history.count
         history.append(Self.userMessage(parts, for: mind))
         let kind = checkIn ? "check-in" : note ? "note" : spoken ? "spoken" : circle != nil && text.isEmpty ? "circled" : "typed"
-        let verdict = PalEffortJudge.effort(for: text, circled: circle != nil, checkIn: checkIn, note: note)
         messages.append(Message(role: .pal, text: "", wasSpoken: spoken, isCheckIn: checkIn))
         let replyID = messages[messages.count - 1].id
         keepInterruptedQuestion = false
+        runningCost = 0
+        firstReplyAt = nil
+        if !checkIn {
+            reviewableReply = nil
+            reviewSource = nil
+        }
         isWorking = true
         isCheckingIn = checkIn
+        if verdict.effort == PalEffortJudge.hard {
+            let persian = PalSpeechStyle.prefersPersian || PalSpeechStyle.isPersian(text)
+            status = PalActivity(text: persian ? "دارم سؤال رو بررسی می‌کنم…" : "Working it out…", symbol: "text.magnifyingglass")
+        }
         checkInStart = checkIn ? (pageChanges: pageChanges, lastMessageAt: lastMessageBefore) : nil
         let token = UUID()
         turnID = token
         let retry = Retry(text: text, circle: circle, spoken: spoken, checkIn: checkIn, note: note)
         task = Task { [weak self] in
-            let (wanted, why) = verdict
+            let (effort, why) = verdict
             guard let self, self.turnID == token else { return }
-            let effort = self.turnEffort(wanted, mind: mind)
-            self.logTurn(parts, kind: kind, effort: mind == .claude && Self.perTurnEffortRefused ? Self.talkEffort : wanted, why: why)
+            self.logTurn(parts, kind: kind, effort: effort, why: why)
             await self.runTurn(began: began, token: token, replyID: replyID, historyCount: historyCount, before: before, retry: retry, effort: effort, circle: circle)
         }
-    }
-
-    /// Sets the effort for this turn, and returns the effort the request
-    /// itself carries. Claude's request keeps one effort for the whole
-    /// talk, so its cache stays warm; a turn's own level goes in the talk
-    /// as a note right after the message, which keeps the cache too.
-    private func turnEffort(_ wanted: String, mind: PalMind) -> String {
-        guard mind == .claude else { return wanted }
-        if !Task.isCancelled, !Self.perTurnEffortRefused, claudeEffort != wanted {
-            history.append(Self.effortNote(wanted))
-        }
-        return Self.talkEffort
     }
 
     /// Stops her answer. A lesson stops after the step it's on, and what
@@ -476,6 +501,8 @@ final class PalBrain {
         turnID = UUID()
         history = []
         messages = []
+        reviewableReply = nil
+        reviewSource = nil
         warmTask?.cancel()
         snapshotCache = [:]
         talk = Talk()
@@ -698,6 +725,9 @@ final class PalBrain {
             let onPage = circle.pageIndex.map { ", PDF page \($0 + 1)" } ?? ""
             let rect = circle.rect
             parts.append(.text("They circled this on \(name)\(onPage), at page points x \(Int(rect.minX)), y \(Int(rect.minY)), width \(Int(rect.width)), height \(Int(rect.height)):"))
+            if let printed = circle.printedText, !printed.isEmpty {
+                parts.append(.text("PDF text under the circle (may be partial or out of order, compare with the image):\n" + String(printed.prefix(4000))))
+            }
             parts.append(.image(circle.image, detail: "high"))
         }
 
@@ -725,18 +755,9 @@ final class PalBrain {
 
     // MARK: A turn
 
-    // Count reported output (including reasoning) across all rounds of a
-    // turn. A fresh tool result does not reset the generation budget.
-    private func remainingOutput(_ effort: String, turn: UUID) -> Int {
-        let level = talk.mind == .claude ? claudeEffort : effort
-        let limit = PalEffortJudge.outputLimit(effort: level, checkIn: isCheckingIn)
-        return max(0, limit - AIUsageStore.shared.turnTotals(turn).output)
-    }
-
     /// One answer: stream her reply, run any tools she calls, and go on
     /// until she's done.
     private func runTurn(began: Date, token: UUID, replyID: Message.ID, historyCount: Int, before: Talk, retry: Retry, effort: String, circle: PalCircle?) async {
-        var budget = PalTurnBudget(checkIn: retry.checkIn)
         var outcome = "stopped"
         var rounds = 0
         firstOutputAt = nil
@@ -744,8 +765,9 @@ final class PalBrain {
         defer {
             let totals = AIUsageStore.shared.turnTotals(token)
             let first = turnID == token ? firstOutputAt.map { String(format: "%.2fs", $0.timeIntervalSince(began)) } : nil
+            let replyTime = turnID == token ? firstReplyAt.map { String(format: "%.2fs", $0.timeIntervalSince(began)) } : nil
             let summary = "Turn \(Self.short(token)) \(outcome) in " + String(format: "%.1fs", Date.now.timeIntervalSince(began))
-                + String(format: ", prep %.2fs", prepared) + ", first text/tool \(first ?? "–")"
+                + String(format: ", prep %.2fs", prepared) + ", first text/tool \(first ?? "–"), first reply \(replyTime ?? "–")"
                 + ": \(rounds) rounds, \(totals.requests) requests, context \(AIUsageFormat.tokens(totals.lastContext)), " + String(format: "$%.4f", totals.cost)
             Self.log.notice("\(summary, privacy: .public)")
             if turnID == token {
@@ -763,7 +785,7 @@ final class PalBrain {
                 // otherwise a talk that's grown long is summed up.
                 if pendingCompaction != nil {
                     applyCompaction()
-                } else if outcome == "answered" || outcome == "paused at limit" {
+                } else if outcome == "answered" {
                     compactIfLong()
                 }
             }
@@ -781,10 +803,6 @@ final class PalBrain {
             if Task.isCancelled {
                 stop(replyID: replyID, settled: settled, historyCount: historyCount, before: before)
                 return
-            }
-            if rounds > 0, remainingOutput(effort, turn: token) < 512 {
-                outcome = "paused at limit"
-                break
             }
             // What she wrote and taught before this response stays as it is.
             replyParts.fold()
@@ -813,6 +831,9 @@ final class PalBrain {
                 stop(replyID: replyID, settled: settled, historyCount: historyCount, before: before)
                 return
             }
+            if !round.calls.isEmpty || round.goOn {
+                runningCost = AIUsageStore.shared.turnTotals(token).cost
+            }
             history.append(contentsOf: round.items)
             rounds += 1
             let did = round.calls.isEmpty ? (round.goOn ? "paused, going on" : "answered") : "tools " + round.calls.map(\.name).joined(separator: ", ")
@@ -839,11 +860,8 @@ final class PalBrain {
             // spend another request. Never strand a call without its result.
             if round.calls.isEmpty {
                 if round.goOn {
+                    status = .thinking
                     settled = history.count
-                    if budget.shouldStop(rounds: rounds, failedTools: []) {
-                        outcome = "paused at limit"
-                        break
-                    }
                     continue
                 }
                 break
@@ -883,22 +901,13 @@ final class PalBrain {
             }
             history.append(contentsOf: toolResults(outputs))
             settled = history.count
-            status = nil
+            // Keep Stop reachable between a tool result and the next stream.
+            status = completedLesson ? nil : .thinking
             if Task.isCancelled {
                 stop(replyID: replyID, settled: settled, historyCount: historyCount, before: before)
                 return
             }
             if completedLesson { break }
-            let failed = outputs.allSatisfy { $0.outcome.isError } ? outputs.map { $0.call.name } : []
-            if budget.shouldStop(rounds: rounds, failedTools: failed) {
-                outcome = "paused at limit"
-                break
-            }
-        }
-        if outcome == "paused at limit", !retry.checkIn {
-            replyParts.fold()
-            replyParts.text = "I paused to avoid more requests. Some steps may still be unfinished. Ask me to continue."
-            showReply(id: replyID)
         }
         if retry.checkIn, Self.isQuiet(reply(replyID)) {
             settleQuietCheckIn(replyID: replyID, historyCount: historyCount, before: before)
@@ -906,7 +915,11 @@ final class PalBrain {
             outcome = "stayed quiet (check-in)"
             return
         }
-        if outcome != "paused at limit" { outcome = "answered" }
+        outcome = "answered"
+        if !retry.checkIn, !retry.note, !reply(replyID).isEmpty, effort != PalEffortJudge.quick {
+            reviewableReply = replyID
+            reviewSource = retry
+        }
         lastAnswerAt = .now
         finishedReplies += 1
         onReply?(replyParts.voicedReply, true)
@@ -925,6 +938,7 @@ final class PalBrain {
         let voice = PalLesson.Voice(
             show: { [weak self] line in
                 guard let self, self.turnID == token else { return }
+                self.status = nil
                 self.replyParts.lessonLines.append(line)
                 self.showReply(id: replyID, voicedChanged: false)
             },
@@ -976,7 +990,7 @@ final class PalBrain {
     /// answers, for the usage log.
     private func respond(effort: String, turn: UUID, onText: (String) -> Void) async throws -> Round {
         switch talk.mind {
-        case .claude: try await respondWithClaude(effort: effort, turn: turn, onText: onText)
+        case .claude: try await streamClaude(effort: effort, turn: turn, onText: onText)
         case .openAI, nil: try await respondWithGPT(effort: effort, turn: turn, onText: onText)
         }
     }
@@ -1026,7 +1040,7 @@ final class PalBrain {
             "tools": talk.tools,
             "tool_choice": "auto",
             "reasoning": ["effort": effort],
-            "max_output_tokens": remainingOutput(effort, turn: turn),
+            "max_output_tokens": PalEffortJudge.outputLimit(effort: effort, checkIn: isCheckingIn),
             "store": false,
             "include": ["reasoning.encrypted_content"],
         ]
@@ -1131,49 +1145,6 @@ final class PalBrain {
 
     // MARK: Claude
 
-    /// The effort Claude's requests carry for a whole talk. A turn that
-    /// needs another level gets an effort note (`effortNote`) instead.
-    private static let talkEffort = PalEffortJudge.normal
-
-    /// Anthropic turned down effort notes, so talks leave them out.
-    private static var perTurnEffortRefused = false
-
-    /// A note in the talk that sets how hard Claude thinks from the turn
-    /// before it on, without the cache starting over the way a new
-    /// top-level effort would.
-    private static func effortNote(_ effort: String) -> [String: Any] {
-        ["role": "system", "content": [Any](), "output_config": ["effort": effort]]
-    }
-
-    /// The effort Claude answers the talk with now: the last effort note's,
-    /// or the talk's own.
-    private var claudeEffort: String {
-        if Self.perTurnEffortRefused { return Self.talkEffort }
-        for item in history.reversed() where item["role"] as? String == "system" {
-            if let effort = (item["output_config"] as? [String: Any])?["effort"] as? String { return effort }
-        }
-        return Self.talkEffort
-    }
-
-    /// Sends to Claude. If Anthropic turns down effort notes, they come out
-    /// of the talk (none was ever taken, so nothing else changes) and she
-    /// carries on without them.
-    private func respondWithClaude(effort: String, turn: UUID, onText: (String) -> Void) async throws -> Round {
-        while true {
-            do {
-                return try await streamClaude(effort: effort, turn: turn, onText: onText)
-            } catch let error as ClaudeError {
-                guard turnID == turn, !Task.isCancelled, !lessonsTaught else { throw error }
-                guard case .other(let message) = error, message.contains("output_config"), !Self.perTurnEffortRefused,
-                      history.contains(where: { $0["role"] as? String == "system" && $0["output_config"] != nil }) else {
-                    throw error
-                }
-                Self.perTurnEffortRefused = true
-                Self.log.error("Anthropic turned down per-turn effort notes; every turn uses the talk's effort from now on")
-            }
-        }
-    }
-
     /// A request to Claude for the talk, with `messages`.
     private func claudeBody(effort: String, maxTokens: Int, messages: [[String: Any]]) -> [String: Any] {
         var body: [String: Any] = [
@@ -1189,9 +1160,7 @@ final class PalBrain {
             // Follow-up messages reuse the cached talk instead of paying for
             // it again (for 5 minutes after the request that last used it).
             "cache_control": ["type": "ephemeral"],
-            "messages": Self.perTurnEffortRefused
-                ? messages.filter { $0["role"] as? String != "system" || $0["output_config"] == nil }
-                : messages,
+            "messages": messages,
         ]
         if talk.model?.hasServerFallback ?? true {
             // On a safety-classifier decline, retry on a fallback model in the same call.
@@ -1213,7 +1182,7 @@ final class PalBrain {
     }
 
     private func streamClaude(effort: String, turn: UUID, onText: (String) -> Void) async throws -> Round {
-        let body = claudeBody(effort: effort, maxTokens: remainingOutput(effort, turn: turn), messages: history)
+        let body = claudeBody(effort: effort, maxTokens: PalEffortJudge.outputLimit(effort: effort, checkIn: isCheckingIn), messages: history)
         var blocks: [Int: [String: Any]] = [:]
         var partialInputs: [Int: String] = [:]
         /// Blocks that are lessons, with their call ids: they start playing
@@ -1350,11 +1319,11 @@ final class PalBrain {
     private static func claudeTools(_ definitions: [[String: Any]], filteringWebTools: Bool) -> [[String: Any]] {
         var tools: [[String: Any]] = filteringWebTools
             ? [
-                ["type": "web_search_20260209", "name": "web_search", "max_uses": 5],
+                ["type": "web_search_20260209", "name": "web_search"],
                 ["type": "web_fetch_20260209", "name": "web_fetch"],
             ]
             : [
-                ["type": "web_search_20250305", "name": "web_search", "max_uses": 5],
+                ["type": "web_search_20250305", "name": "web_search"],
                 ["type": "web_fetch_20250910", "name": "web_fetch"],
                 ["type": "code_execution_20260521", "name": "code_execution"],
             ]
@@ -1447,9 +1416,9 @@ final class PalBrain {
         Self.log.notice("\(starting, privacy: .public)")
         compactionTask = Task { [weak self] in
             guard let self, self.talk.id == talkID, self.history.count >= covers else { return }
-            // The same model, instructions, tools and thinking as the talk,
-            // so it reads the talk from the cache.
-            var body = self.claudeBody(effort: Self.talkEffort, maxTokens: Self.compactionMaxTokens, messages: Array(self.history.prefix(covers)))
+            // A summary is a separate background request. It does not need
+            // the high reasoning effort used for the original problem.
+            var body = self.claudeBody(effort: PalEffortJudge.normal, maxTokens: Self.compactionMaxTokens, messages: Array(self.history.prefix(covers)))
             body.removeValue(forKey: "fallbacks")
             body["compaction"] = ["type": "summarize", "instructions": Self.compactionInstructions]
             let tag = UUID()
@@ -1593,6 +1562,7 @@ final class PalBrain {
         guard let index = messages.lastIndex(where: { $0.id == id }) else { return }
         if firstOutputAt == nil { firstOutputAt = .now }
         messages[index].text = replyParts.shownReply
+        if firstReplyAt == nil, !messages[index].text.isEmpty { firstReplyAt = .now }
         if voicedChanged { onReply?(replyParts.voicedReply, false) }
     }
 
@@ -1622,6 +1592,7 @@ final class PalBrain {
             talk.recentRevision = before.recentRevision
             talk.briefed = before.briefed
             talk.userTurns = before.userTurns
+            talk.lastWasProblem = before.lastWasProblem
             if isCheckingIn {
                 // A check-in cut short before she did anything: gone.
                 if let start = checkInStart { lastMessageAt = start.lastMessageAt }
@@ -1669,6 +1640,7 @@ final class PalBrain {
             talk.recentRevision = before.recentRevision
             talk.briefed = before.briefed
             talk.userTurns = before.userTurns
+            talk.lastWasProblem = before.lastWasProblem
             messages.removeAll { $0.id == replyID }
             errorText = message
             pendingRetry = retry
