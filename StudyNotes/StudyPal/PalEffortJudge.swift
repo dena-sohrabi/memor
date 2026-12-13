@@ -1,77 +1,103 @@
 import Foundation
 
-/// Choose the effort in the same request that answers the student. Only
-/// discount recognizable simple tasks. An unfamiliar language, a short
-/// reference or a bare circle can stand for a very difficult question.
+/// Decides how hard the study pal thinks about a message: medium, unless
+/// it's a hard problem, which gets high. A quick model from the same
+/// company as her mind (Claude Haiku 5.5 or GPT-6 Luna) looks at the
+/// message, with what was on screen and anything circled, and says
+/// whether it's hard. It costs a fraction of a cent. If it takes too long
+/// or fails, she thinks at medium.
+@MainActor
 enum PalEffortJudge {
     static let normal = "medium"
     static let hard = "high"
-    static let quick = "low"
 
-    static func greetingOnly(_ text: String, circled: Bool, checkIn: Bool, note: Bool) -> Bool {
-        !circled && !checkIn && !note && PalMemorySearch.isGreeting(text)
+    /// What the judge looks at.
+    struct Input {
+        /// The message with what was on screen, as she'll get it (text only).
+        var text: String
+        /// Her reply before it, if any: "I still don't get it" means more
+        /// after a hard explanation.
+        var lastReply: String
+        /// What they circled.
+        var circled: Data?
     }
 
-    static func effort(for text: String, circled: Bool, checkIn: Bool, note: Bool,
-                       practice: Bool = false, followingProblem: Bool = false) -> (effort: String, why: String) {
-        if checkIn { return (quick, "check-in") }
-        if note { return (hard, "grading") }
-        let request = text.lowercased().replacingOccurrences(of: "’", with: "'")
-            .replacingOccurrences(of: "ي", with: "ی").replacingOccurrences(of: "ك", with: "ک")
-            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-        if greetingOnly(text, circled: circled, checkIn: checkIn, note: note) { return (quick, "greeting") }
-        if ["undo", "redo", "undo that", "next page", "previous page", "صفحه بعد", "برگرد"].contains(request)
-            || ["red", "blue", "green", "yellow", "black", "bigger", "smaller", "bold"]
-                .contains(where: { request == "make it " + $0 || request == "make that " + $0 }) {
-            return (quick, "simple action")
+    /// The effort for a message, and why, for the log.
+    static func effort(for input: Input, mind: PalMind, waitingAtMost limit: Duration) async -> (effort: String, why: String) {
+        let started = ContinuousClock.now
+        let verdict: Bool? = await withTaskGroup(of: Bool?.self) { group in
+            group.addTask { await isHard(input, mind: mind) }
+            group.addTask {
+                try? await Task.sleep(for: limit)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
         }
-        if practice { return (hard, "practice question") }
-        if circled { return (hard, "circled evidence") }
-
-        let words = request.split { !$0.isLetter }.map(String.init)
-        let vocabulary = Set(words)
-        let reasoning = ["solve", "prove", "derive", "calculate", "debug", "mcq", "quiz", "test", "exam", "question",
-                         "why", "which", "wrong", "except", "false", "correct", "incorrect", "only", "always", "never",
-                         "not", "least", "most", "if", "whether", "compare", "option", "answer", "check",
-                         "recheck", "verify", "evaluate", "justify", "depth", "step", "sure", "carefully",
-                         "آزمون", "تست", "سوال", "سؤال", "گزینه", "اثبات", "محاسبه", "چرا", "کدام", "کدوم", "اشتباه",
-                         "غلط", "نادرست", "نیست", "مگر", "همیشه", "فقط", "مطمئنی", "حل", "بررسی", "پاسخ", "جواب"]
-        if !vocabulary.isDisjoint(with: reasoning) || request.contains(where: { $0.isNumber || "=<>±√×÷≤≥".contains($0) })
-            || request.contains("\n") || request.contains("study plan") || request.contains("برنامه درسی") {
-            return (hard, "reasoning")
-        }
-        if words.count <= 8, ["translate this word", "highlight this", "recolor ", "رنگش رو ", "رنگش را "].contains(where: request.hasPrefix) {
-            return (quick, "simple edit")
-        }
-        if words.count <= 6, !words.isEmpty,
-           ["define ", "معنی ", "تعریف "].contains(where: request.hasPrefix)
-            || (request.hasPrefix("what does ") && request.hasSuffix(" mean"))
-            || request.hasSuffix(" یعنی چی") {
-            return (quick, "short definition")
-        }
-        if followingProblem, words.count <= 10 { return (hard, "problem follow-up") }
-        if !vocabulary.isDisjoint(with: ["this", "these", "here", "that", "those", "این", "اینا", "اینجا", "اینو", "اونو"]) {
-            return (hard, "referenced material")
-        }
-        if words.count <= 16, ["explain ", "what is ", "what are ", "what's ", "summarize ", "translate ", "tell me about ",
-                               "can you explain ", "could you explain ", "please explain ", "can you summarize ",
-                               "move ", "rename ", "write ", "draw ", "توضیح ", "خلاصه ", "ترجمه "].contains(where: request.hasPrefix) {
-            return (normal, "routine study")
-        }
-        if words.count <= 10, ["چیست", "چیه", "رو توضیح بده", "رو خلاصه کن"].contains(where: request.hasSuffix) {
-            return (normal, "routine study")
-        }
-        return (hard, "problem or ambiguous request")
-    }
-
-    /// Each provider response gets its own allowance, including after a
-    /// tool result. Never subtract earlier rounds from the next request.
-    static func outputLimit(effort: String, checkIn: Bool) -> Int {
-        if checkIn { return 2_048 }
-        switch effort {
-        case quick: return 4_096
-        case hard: return 32_768
-        default: return 16_384
+        let elapsed = (ContinuousClock.now - started).components
+        let took = String(format: "%.1fs", Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
+        switch verdict {
+        case true?: return (hard, "judged hard in \(took)")
+        case false?: return (normal, "judged normal in \(took)")
+        case nil: return (normal, "no verdict in \(took), so medium")
         }
     }
+
+    /// Nil if it couldn't tell (an error, or it was cancelled).
+    private static func isHard(_ input: Input, mind: PalMind) async -> Bool? {
+        var text = String(input.text.suffix(4_000))
+        if !input.lastReply.isEmpty {
+            text = "The study pal's previous reply (for context): " + String(input.lastReply.prefix(400)) + "\n\n" + text
+        }
+        do {
+            let reply: String
+            switch mind {
+            case .claude:
+                var content: [[String: Any]] = [["type": "text", "text": text]]
+                if let circled = input.circled {
+                    content.append(["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": circled.base64EncodedString()]])
+                }
+                let message = try await ClaudeClient.send(body: [
+                    "model": ClaudeClient.choresModel,
+                    "max_tokens": 1_000,
+                    "output_config": ["effort": "low"],
+                    "system": prompt,
+                    "messages": [["role": "user", "content": content]],
+                ], for: .brain, kind: "effort check")
+                reply = (message["content"] as? [[String: Any]] ?? [])
+                    .compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
+                    .joined()
+            case .openAI:
+                var content: [[String: Any]] = [["type": "input_text", "text": text]]
+                if let circled = input.circled {
+                    content.append(["type": "input_image", "image_url": "data:image/jpeg;base64," + circled.base64EncodedString(), "detail": "low"])
+                }
+                reply = try await OpenAIClient.respond(body: [
+                    "model": OpenAIClient.choresModel,
+                    "instructions": prompt,
+                    "input": [["role": "user", "content": content]],
+                    "reasoning": ["effort": "low"],
+                    "max_output_tokens": 1_000,
+                    "store": false,
+                ], for: .brain, kind: "effort check")
+            }
+            let word = reply.lowercased()
+            if word.contains("hard") { return true }
+            if word.contains("normal") { return false }
+            return nil
+        } catch {
+            return nil
+        }
+    }
+
+    private static let prompt = """
+        A student is talking to their study pal, a tutor in a notes app. You get their message with what's on their screen (and anything they circled). Decide how hard the pal has to think to answer it well.
+
+        "hard": it needs careful multi-step reasoning to get right: solving a maths, physics or chemistry problem; a tricky exam or multiple-choice question where the choices are close; checking a long worked solution for the mistake; a proof; a concept they've stayed confused about after explanations; planning a whole study plan from their material.
+
+        "normal": everything else: explaining or defining something, translating, a simple question, chat, and work on the page like writing notes, drawing, highlighting, organizing or changing what's there.
+
+        Reply with one word: hard or normal.
+        """
 }

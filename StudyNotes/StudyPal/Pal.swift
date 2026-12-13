@@ -170,17 +170,12 @@ final class Pal {
         }
         // A lesson's lines, one at a time, as she writes: said out loud in
         // Voice mode, said in the call in a call, and only shown in Chat.
-        brain.willSpeakLesson = { [weak self] in
-            guard let self else { return false }
-            return self.speaksReply || self.callReply != nil ||
-                (self.inFlight?.checkIn == true && self.isVoiceMode && self.speaker.isAvailable)
-        }
-        brain.onLessonLine = { [weak self] line, voicedSoFar, clock in
+        brain.onLessonLine = { [weak self] line, voicedSoFar in
             guard let self else { return false }
             if let reply = self.callReply, self.call.isOn {
                 // After anything she said before it, in order.
                 self.sayInCall(voicedSoFar, reply, all: true)
-                await self.queueInCall(line, reply, clock: clock).value
+                await self.queueInCall(line, reply).value
                 return true
             }
             // A check-in is said out loud once she decides to say something.
@@ -190,9 +185,7 @@ final class Pal {
                 self.speaker.begin(answering: "")
             }
             guard self.speaksReply else { return false }
-            await self.speaker.finishedSaying()
-            guard !Task.isCancelled, self.speaksReply else { return false }
-            self.speaker.sayLine(line, clock: clock)
+            self.speaker.sayLine(line)
             await self.speaker.finishedSaying()
             return true
         }
@@ -208,20 +201,11 @@ final class Pal {
             let titles = pages.map(\.palItemTitle).filter { seen.insert($0).inserted }
             let name = StudyPalCharacter.name
             return SpeechContext(
-                keywords: SpeechVocabulary.hints(from: text, name: name, selection: PalWorkspace.shared.focusedPage?.palSelection ?? ""),
+                keywords: SpeechVocabulary.hints(from: text, name: name),
                 prompt: SpeechVocabulary.prompt(name: name, studying: titles)
             )
         }
         call.context = listener.context
-        call.onPreview = { [weak self] in self?.brain.preparePage() }
-        call.onStudentSpeech = { [weak self] in
-            guard let self else { return }
-            self.brain.preparePage()
-            self.dropQueuedSpeech()
-            if self.brain.isWorking, self.brain.pendingChoice == nil, self.callReply != nil {
-                self.interrupt(keepingQuestion: true)
-            }
-        }
         call.onDelegate = { [weak self] id, request in
             self?.answerInCall(id, request: request)
         }
@@ -264,27 +248,25 @@ final class Pal {
             return
         }
         if brain.isWorking {
-            // An interrupted question stays in history as a separate turn.
-            // Only combine fragments still waiting to be sent.
-            if let earlier = queued, !earlier.note {
+            // Two messages while she's answering go together, answering
+            // the later hand-off. In a call, so does the one she's on:
+            // you paused, she handed it off, and you went on ("explain
+            // this graph" … "the second peak"), so the new hand-off is
+            // the rest of the same thought.
+            let earlier = queued ?? (message.delegation != nil && inFlight?.delegation != nil ? inFlight : nil)
+            if let earlier {
                 message = Outgoing(
                     text: [earlier.text, message.text].filter { !$0.isEmpty }.joined(separator: "\n"),
                     spoken: earlier.spoken || message.spoken,
-                    circle: message.circle ?? earlier.circle,
+                    circle: earlier.circle ?? message.circle,
                     delegation: message.delegation ?? earlier.delegation
                 )
             }
             queued = message
-            interrupt(keepingQuestion: true)
+            interrupt()
         } else {
             deliver(message)
         }
-    }
-
-    func recheck(_ message: PalBrain.Message) {
-        guard attachedCircle == nil, let review = brain.reviewRequest(for: message) else { return }
-        attachedCircle = review.circle
-        send(review.text)
     }
 
     /// Try Again, read aloud if the message was a voice message (said in
@@ -347,20 +329,14 @@ final class Pal {
 
     /// Stops her: her answer and her voice. In a call, the stopped answer
     /// goes nowhere (a newer hand-off gets the next one).
-    func interrupt() { interrupt(keepingQuestion: false) }
-
-    private func interrupt(keepingQuestion: Bool) {
+    func interrupt() {
         speaksReply = false
         callReply = nil
-        dropQueuedSpeech()
-        speaker.stop()
-        brain.cancel(keepingQuestion: keepingQuestion)
-    }
-
-    private func dropQueuedSpeech() {
-        callVoice?.cancel()
+        // What the call hadn't said yet of the stopped answer isn't said.
         callVoiceGeneration += 1
         callVoice = nil
+        speaker.stop()
+        brain.cancel()
     }
 
     // MARK: Checking in
@@ -408,13 +384,11 @@ final class Pal {
         }
         hush()
         listener.cancel()
-        dropQueuedSpeech()
         call.start()
     }
 
     /// You tapped her again, or switched to Chat: she hangs up.
     func endCall() {
-        dropQueuedSpeech()
         call.end()
     }
 
@@ -435,7 +409,6 @@ final class Pal {
             brain.answerChoice(saying: request)
             return
         }
-        dropQueuedSpeech()
         send(request, spoken: true, delegation: id)
     }
 
@@ -451,12 +424,7 @@ final class Pal {
     private func sayInCall(_ text: String, _ reply: CallReply, all: Bool) {
         guard call.isOn, text.count > callSaid else { return }
         let rest = String(text.dropFirst(callSaid))
-        var piece = all ? rest : Self.wholeSentences(of: rest)
-        // The first complete clause can play while the rest of a long
-        // sentence streams. Later pieces wait for sentence boundaries.
-        if !all, callSaid == 0, piece.isEmpty, let end = StudyPalSpeaker.firstBreak(in: rest[...]) {
-            piece = String(rest[..<end])
-        }
+        let piece = all ? rest : Self.wholeSentences(of: rest)
         guard !piece.isEmpty else { return }
         callSaid += piece.count
         guard !piece.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -466,19 +434,18 @@ final class Pal {
     /// Has the call say `text` once it's said what came before, and
     /// returns once it has. Stopping her drops what's still waiting.
     @discardableResult
-    private func queueInCall(_ text: String, _ reply: CallReply, clock: PalLessonClock? = nil) -> Task<Void, Never> {
+    private func queueInCall(_ text: String, _ reply: CallReply) -> Task<Void, Never> {
         callSpoke = true
         let previous = callVoice
         let generation = callVoiceGeneration
         let piece = Task { [weak self] in
             await previous?.value
             guard let self, self.callVoiceGeneration == generation, self.call.isOn else { return }
-            self.call.beginPiece(text, clock: clock)
             switch reply {
             case .delegation(let id): self.call.answer(text, for: id)
             case .say: self.call.say(text)
             }
-            await self.call.finishedSaying { self.callVoiceGeneration == generation }
+            await self.call.finishedSaying()
         }
         callVoice = piece
         return piece
@@ -544,10 +511,9 @@ final class Pal {
     /// (`finishRecording`), however long you pause.
     func startRecording() {
         lastTalkedAt = .now
-        if brain.isWorking, brain.pendingChoice == nil { interrupt(keepingQuestion: true) }
+        if brain.isCheckingIn { interrupt() }
         hush()
         if isVoiceMode { speaker.warmUp() }
-        brain.preparePage()
         listener.start()
     }
 
@@ -567,8 +533,6 @@ final class Pal {
         guard let page = page ?? PalWorkspace.shared.focusedPage else { return }
         circlingPage?.palStopCircling()
         circlingPage = page
-        brain.preparePage(page)
-        if isVoiceMode, !call.isOn { speaker.warmUp() }
         page.palStartCircling()
         isCircling = true
     }

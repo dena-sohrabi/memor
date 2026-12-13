@@ -220,18 +220,12 @@ struct PracticeSheetScreen: View {
 
     /// Tells the study pal where you are.
     private func report() {
-        guard questions.indices.contains(index) else { return }
-        let current = questions[index]
-        let rtl = current.isRightToLeft
-        let evidence = PalQuestion.evidence(prompt: current.prompt, options: current.options) {
-            PracticeQuestion.optionLabel($0, rightToLeft: rtl)
-        }
+        guard !questions.isEmpty else { return }
         PracticeCenter.shared.show(PracticeCenter.OnScreen(
             id: set.id,
             title: set.title,
             index: index,
             count: questions.count,
-            question: evidence,
             answeredCurrent: answers[safe: index]?.isSubmitted ?? false,
             isFinished: set.isFinished
         ))

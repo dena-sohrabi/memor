@@ -270,10 +270,7 @@ final class PDFReaderController: UIViewController {
             // From PDF space (y grows up) to page points from the top-left.
             area = pdfView.convert(view.convert(rect, to: pdfView), to: page).applying(page.shownTransform)
         }
-        let nativeRect = pdfView.convert(view.convert(rect, to: pdfView), to: page)
-        let selected = page.selection(for: nativeRect)?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
-        Pal.shared.circled(PalCircle(pageID: palPageID, pageIndex: pageIndex, rect: area,
-                                     image: jpeg, printedText: selected))
+        Pal.shared.circled(PalCircle(pageID: palPageID, pageIndex: pageIndex, rect: area, image: jpeg))
     }
 
     func setPageSidebarVisible(_ visible: Bool) {
@@ -755,20 +752,18 @@ extension PDFReaderController: PalPage {
         return inkRecord(for: index)?.drawingData.flatMap { try? PKDrawing(data: $0) } ?? PKDrawing()
     }
 
-    var palSelection: String? { pdfView.currentSelection?.string }
-    var palSnapshotArea: CGRect { CGRect(origin: .zero, size: pageSize(pageIndex(nil))) }
-
     func palSnapshot() -> PalSnapshot {
         let index = pageIndex(nil)
         let size = pageSize(index)
         let picture = render(page: index, area: nil)
         var text = "Page \(index + 1) of \(document.pageCount)."
-        if let page = document.page(at: index), page.hasTextLayer, let pageText = page.string?.trimmingCharacters(in: .whitespacesAndNewlines), !pageText.isEmpty {
+        if let pageText = document.page(at: index)?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !pageText.isEmpty {
             text += "\n\n" + pageText
         }
         let notes = palNotes(pageIndex: index)
         if !notes.isEmpty { text += "\n\nTheir typed notes on this page:\n" + notes }
-        return PalSnapshot(image: picture?.image, area: CGRect(origin: .zero, size: size), imageSize: picture?.size ?? .zero, text: text)
+        let selection = pdfView.currentSelection?.string
+        return PalSnapshot(image: picture?.image, area: CGRect(origin: .zero, size: size), imageSize: picture?.size ?? .zero, text: text, selection: selection)
     }
 
     /// The title, the page in view and the two on each side of it, and the
@@ -1292,15 +1287,15 @@ extension PDFReaderController: PalPage {
     /// the part of the page on screen), covering none of the PDF's text,
     /// the ink, the notes or the pictures. In a lesson, after the first
     /// thing, on the next line under the last one (`PalPlace.under`).
-    private func freeSpot(for size: CGSize, on index: Int, in place: PalPlace) -> CGPoint? {
-        freeSpot(fitting: [size], slack: 0, on: index, in: place)?.spot
+    private func freeSpot(for size: CGSize, on index: Int, in place: PalPlace) -> CGPoint {
+        freeSpot(fitting: [size], slack: 0, on: index, in: place).spot
     }
 
     /// A free spot for one of `sizes` (the same thing laid out wider or
     /// narrower, widest first): the widest that fits about as near where
     /// it belongs as any, within `slack` points (`PalSpot.widest`). From
     /// `start` when it's given (`PalFlow`).
-    private func freeSpot(fitting sizes: [CGSize], slack: CGFloat, on index: Int, in place: PalPlace, startingAt start: CGPoint? = nil) -> (spot: CGPoint, index: Int)? {
+    private func freeSpot(fitting sizes: [CGSize], slack: CGFloat, on index: Int, in place: PalPlace, startingAt start: CGPoint? = nil) -> (spot: CGPoint, index: Int) {
         let near = place.near
         if near != palPlacedNear {
             palPlacedNear = near
@@ -1321,13 +1316,21 @@ extension PDFReaderController: PalPage {
                 ?? CGPoint(x: 40, y: 60)
         }
         let prefersScreen = place.under == nil && start == nil
-        // An exhausted search used to fall below the page and get
-        // clamped back over existing work. Report lack of space instead.
-        let paper = page.insetBy(dx: 4, dy: 4)
-        guard let found = PalSpot.widest(of: sizes, preferred: preferred, visible: visible ?? page, taken: taken,
-                                         slack: slack, prefersScreen: prefersScreen, allowed: { paper.contains($0) }) else { return nil }
-        palPlaced.append((pageIndex: index, frame: CGRect(origin: found.origin, size: sizes[found.index])))
-        return (found.origin, found.index)
+        var chosen = sizes.count - 1
+        let spot: CGPoint
+        if let found = PalSpot.widest(of: sizes, preferred: preferred, visible: visible ?? page, taken: taken, slack: slack,
+                                      prefersScreen: prefersScreen, allowed: { page.contains($0) }) {
+            chosen = found.index
+            spot = found.origin
+        } else {
+            let size = sizes[chosen]
+            spot = PalSpot.find(for: size, preferred: preferred(size), visible: visible ?? page, taken: taken, below: page.maxY - size.height - 8,
+                                prefersScreen: prefersScreen, allowed: { page.contains($0) })
+        }
+        let size = sizes[chosen]
+        let kept = clamped(spot, size: size, on: index)
+        palPlaced.append((pageIndex: index, frame: CGRect(origin: kept, size: size)))
+        return (kept, chosen)
     }
 
     /// Where a page's print, typed notes and pictures are, in page points.
@@ -1379,7 +1382,7 @@ extension PDFReaderController: PalPage {
             context: nil
         )
         let size = CGSize(width: width, height: ceil(measured.height) + 24)
-        guard let spot = origin.map({ clamped($0, size: size, on: index) }) ?? freeSpot(for: size, on: index, in: place) else { return nil }
+        let spot = origin.map { clamped($0, size: size, on: index) } ?? freeSpot(for: size, on: index, in: place)
         return textBoxes.insertBox(at: spot, width: width, text: text, pageIndex: index, color: color ?? .black)
     }
 
@@ -1402,7 +1405,7 @@ extension PDFReaderController: PalPage {
         let room = page.insetBy(dx: 8, dy: 8)
         let shrink = min(1, room.width / max(size.width, 1), room.height / max(size.height, 1))
         size = CGSize(width: max(size.width * shrink, 16), height: max(size.height * shrink, 16))
-        guard let spot = origin.map({ clamped($0, size: size, on: index) }) ?? freeSpot(for: size, on: index, in: place) else { return nil }
+        let spot = origin.map { clamped($0, size: size, on: index) } ?? freeSpot(for: size, on: index, in: place)
         let frame = PDFImageCoordinator.kept(CGRect(origin: spot, size: size), within: page)
         return (images.add(image, frame: frame, pageIndex: index), frame)
     }
@@ -1471,9 +1474,7 @@ extension PDFReaderController: PalPage {
                     // the room is in its margins instead (below).
                     if top + area.height <= min(room.maxY, page.height - 8) {
                         let start = CGPoint(x: rightToLeft ? column.maxX - area.width : column.minX, y: top)
-                        if let found = freeSpot(fitting: [area], slack: 0, on: index, in: place, startingAt: start) {
-                            flowed = (found.spot, width)
-                        }
+                        flowed = (freeSpot(fitting: [area], slack: 0, on: index, in: place, startingAt: start).spot, width)
                     }
                 }
                 if let flowed {
@@ -1491,9 +1492,7 @@ extension PDFReaderController: PalPage {
                     let width = PalWritingWidth.width(asked: asked, letterHeight: height, across: across, limit: paper.width)
                     let widths = asked == nil ? PalWritingWidth.choices(from: width, letterHeight: height) : [width]
                     let areas = widths.map(measured)
-                    guard let chosen = freeSpot(fitting: areas, slack: height * 6, on: index, in: place) else {
-                        return ("No clear space for this writing. Use a shorter anchored gloss or the board.", true)
-                    }
+                    let chosen = freeSpot(fitting: areas, slack: height * 6, on: index, in: place)
                     spot = chosen.spot
                     maxWidth = widths[chosen.index]
                 }
@@ -1605,8 +1604,6 @@ extension PDFReaderController: PalPage {
         return ("Marked \(what) on page \(index + 1), whose print is at x \(Int(all.minX)), y \(Int(all.minY)), width \(Int(all.width.rounded())), height \(Int(all.height.rounded())).", false)
     }
 
-    func palMotionCanvas(pageIndex: Int?) -> PKCanvasView? { overlays[self.pageIndex(pageIndex)]?.canvasView }
-
     func palDraw(_ strokes: [String], labels: [PalInk.SketchLabel], at origin: CGPoint?, size: CGSize, color: UIColor?, penWidth: CGFloat?, in place: PalPlace) -> (result: String, isError: Bool) {
         let index = pageIndex(place.pageIndex)
         guard let overlay = overlays[index] else {
@@ -1614,9 +1611,7 @@ extension PDFReaderController: PalPage {
         }
         let style = PalInkReading.style(of: overlay.canvasView.drawing, fallbackHeight: 10)
         let area = CGSize(width: size.width + 6, height: size.height + 6)
-        guard let spot = origin.map({ clamped($0, size: area, on: index) }) ?? freeSpot(for: area, on: index, in: place) else {
-            return ("No clear space for this diagram. Use the board or a smaller drawing.", true)
-        }
+        let spot = origin.map { clamped($0, size: area, on: index) } ?? freeSpot(for: area, on: index, in: place)
         let sketch = PalInk.sketch(
             strokes,
             in: CGRect(origin: spot, size: size),
@@ -1638,13 +1633,7 @@ extension PDFReaderController: PalPage {
         let lower = max(pages.lowerBound, 0)
         guard lower <= last else { return "This PDF has only \(document.pageCount) pages." }
         let range = lower...min(max(pages.upperBound, lower), last)
-        var pagesRead: [String] = []
-        var characters = 0
-        for index in range {
-            if pagesRead.count == 12 || characters >= 24_000 {
-                pagesRead.append("More pages requested. Continue with read_pages from page \(index + 1) through \(range.upperBound + 1).")
-                break
-            }
+        return range.map { index in
             // This runs on the main thread: a scanned page's text would be
             // recognized right here, and a long scan would freeze Memor
             // until the system stopped it. look_at reads those.
@@ -1652,10 +1641,9 @@ extension PDFReaderController: PalPage {
                 guard let page = document.page(at: index), page.hasTextLayer else { return "" }
                 return page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             }
-            characters += text.count
-            pagesRead.append("Page \(index + 1):\n" + (text.isEmpty ? "(no text: it may be a scan or a picture; use look_at to see it)" : text))
+            return "Page \(index + 1):\n" + (text.isEmpty ? "(no text: it may be a scan or a picture; use look_at to see it)" : text)
         }
-        return pagesRead.joined(separator: "\n\n")
+        .joined(separator: "\n\n")
     }
 
     func palHighlight(_ text: String, pageIndex index: Int?, color: HighlightColor) -> String? {

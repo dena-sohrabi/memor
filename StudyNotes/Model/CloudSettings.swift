@@ -15,9 +15,6 @@ enum CloudSettings {
         PalMind.settingKey,
         PalBrainModel.settingKey,
         Pal.modeKey,
-        // The language follows the student. Transcription stays device-local
-        // because the selected speech model may only be installed here.
-        PalSpeechStyle.preferenceKey,
         StudyPalSpeaker.voiceKey,
         StudyPalSpeaker.isEnabledKey,
         StudyPalVoice.isEnabledKey,

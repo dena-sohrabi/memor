@@ -73,8 +73,8 @@ enum PalTools {
 
     /// The tools, in the Responses API's format.
     static func definitions(canDraw: Bool) -> [[String: Any]] {
-        let page: [String: Any] = ["type": ["string", "null"], "description": "Open page (N1, P1). Null for active."]
-        let pdfPage: [String: Any] = ["type": ["integer", "null"], "description": "PDF page from 1. Null for circled or current."]
+        let page: [String: Any] = ["type": ["string", "null"], "description": "Which open page: N1, P1 and so on. Null for the one they're using."]
+        let pdfPage: [String: Any] = ["type": ["integer", "null"], "description": "On a PDF, which of its pages, from 1. Null for the page they circled on, or else the one in view. Ignored on notebooks."]
         let x: [String: Any] = ["type": ["number", "null"], "description": "Left edge, in page points. Null to let Memor find a free spot beside what they circled, or in view."]
         let y: [String: Any] = ["type": ["number", "null"], "description": "Top edge, in page points. Null together with x."]
         let id: [String: Any] = ["type": "string", "description": "The item's id from get_page_items."]
@@ -83,8 +83,10 @@ enum PalTools {
         let text: (String) -> [String: Any] = { ["type": "string", "description": $0] }
 
         var tools: [[String: Any]] = [
-            // Use the provider's default search context.
-            ["type": "web_search"],
+            // GPT's own web tools (Claude gets its own in `PalBrain.claudeTools`):
+            // search and open pages as much as it likes, with the most of
+            // each page, and run Python for maths, data and charts.
+            ["type": "web_search", "search_context_size": "high", "return_token_budget": "unlimited"],
             ["type": "code_interpreter", "container": ["type": "auto"]],
             function("look_at",
                      "See part of a page sharply, to read small or unclear handwriting, check working, or see what's off screen. Give an area in page points, or all four as null for everything on the page. With label_handwriting, each handwritten word gets a numbered pink box (h1, h2…) with the id to use in erase_handwriting and move_handwriting. Returns a picture and the area it shows.",
@@ -200,7 +202,7 @@ enum PalTools {
                      ["page": page, "pdf_page": pdfPage, "text": text("The exact text to highlight."),
                       "color": ["type": "string", "enum": ["yellow", "green", "blue", "pink"]]]),
             function("read_pages",
-                     "Read up to 12 PDF pages at a time. Target the relevant section and follow the continuation page only if needed.",
+                     "Read the text of a PDF's pages: any range, the whole PDF if you need it.",
                      ["page": page, "from": ["type": "integer", "description": "First page, from 1."], "to": ["type": "integer", "description": "Last page."]]),
             function("search_notes",
                      "Search all their notebooks and PDFs (titles, page titles, typed notes and PDF text; not handwriting) for a word or topic. Returns where it comes up.",
@@ -352,7 +354,6 @@ enum PalTools {
         if !waitsForWriting, PalHand.shared.isWriting, !runsWhileWriting.contains(name) {
             await PalHand.shared.finished()
         }
-        guard !Task.isCancelled else { return .text("Stopped.", isError: true) }
         if let outcome = await PalAppTools.run(name: name, input: input, context: context) {
             // What she did in the library, like opening a notebook.
             if !outcome.isError, !["list_library", "list_pages"].contains(name), let text = outcome.output as? String {
@@ -379,8 +380,7 @@ enum PalTools {
         case "remember":
             return remember(input)
         case "recall":
-            guard PalMemoryStore.isOn else { return .text("Memory is off.", isError: true) }
-            let found = PalMemoryStore.shared.recall(string(input["query"]) ?? "", limit: 8)
+            let found = PalMemoryStore.shared.recall(string(input["query"]) ?? "", limit: 40)
             return .text(found.isEmpty ? "Nothing about that in what you remember." : found.joined(separator: "\n"))
         case "add_image_from_web":
             return await addImage(input, context: context)
@@ -475,7 +475,7 @@ enum PalTools {
         case "add_note":
             guard let text = string(input["text"]), !text.isEmpty else { return .text("`text` must be a non-empty string.", isError: true) }
             guard let id = page.palAddText(text, at: point(input["x"], input["y"]), color: PalColor.parse(string(input["color"])), in: place) else {
-                return .text("No room or the page is off screen. Check the page or use the board.", isError: true)
+                return .text("Couldn't add the note there. The page has to be on screen.", isError: true)
             }
             return .text("Added a typed note with id \(id.uuidString).", changedPage: true)
 
@@ -551,10 +551,8 @@ enum PalTools {
             return changed(page.palHighlight(text, pageIndex: place.pageIndex, color: color), "Highlighted it.")
 
         case "read_pages":
-            guard let from = Int(exactly: number(input["from"]) ?? 1), from > 0,
-                  let to = Int(exactly: number(input["to"]) ?? Double(from)), to >= from else {
-                return .text("Use a valid page range starting at 1.", isError: true)
-            }
+            let from = max(Int(number(input["from"]) ?? 1), 1)
+            let to = max(Int(number(input["to"]) ?? Double(from)), from)
             guard let text = page.palReadPages((from - 1)...(to - 1)) else {
                 return .text("That page is a notebook page, not a PDF.", isError: true)
             }
@@ -664,12 +662,11 @@ enum PalTools {
         do {
             let data = try await pictureData("add_image_from_web", input: input) { try await ImageDownloader.fetch(url) }
             let prepared = await Task.detached(priority: .userInitiated) { ImageImport.prepare(data, trimmingClearEdges: true) }.value
-            try Task.checkCancellation()
             guard let prepared else { return .text("That link isn't an image Memor can read. Try another.", isError: true) }
             // The page may have closed while it downloaded.
             guard let page = PalWorkspace.shared.page(id: pageID),
                   let added = page.palAddImage(prepared, at: point(input["x"], input["y"]), width: number(input["width"]).map { CGFloat($0) }, in: place) else {
-                return .text("The page closed or lacks free space. Do not regenerate this image.", isError: true)
+                return .text("Couldn't add the picture. The page may have closed.", isError: true)
             }
             // Shown when it arrives, unless she's writing somewhere else now.
             if !PalHand.shared.isWriting { page.palFollow(added.frame, pageIndex: place.pageIndex) }
@@ -692,11 +689,10 @@ enum PalTools {
                 try await OpenAIClient.generateImage(prompt: prompt, transparent: transparent)
             }
             let prepared = await Task.detached(priority: .userInitiated) { ImageImport.prepare(data, trimmingClearEdges: true) }.value
-            try Task.checkCancellation()
             guard let prepared else { return .text("The picture came back in a form Memor can't read. Try again.", isError: true) }
             guard let page = PalWorkspace.shared.page(id: pageID),
                   let added = page.palAddImage(prepared, at: point(input["x"], input["y"]), width: number(input["width"]).map { CGFloat($0) }, in: place) else {
-                return .text("The page closed or lacks free space. Do not regenerate this image.", isError: true)
+                return .text("Couldn't add the picture. The page may have closed.", isError: true)
             }
             // Shown when it arrives, unless she's writing somewhere else now.
             if !PalHand.shared.isWriting { page.palFollow(added.frame, pageIndex: place.pageIndex) }
@@ -756,11 +752,7 @@ enum PalTools {
     /// A picture's data: the one fetched ahead for it, or else `fetch`.
     private static func pictureData(_ name: String, input: [String: Any], fetch: () async throws -> Data) async throws -> Data {
         if let key = pictureKey(name, input: input), let early = prefetched.removeValue(forKey: key) {
-            return try await withTaskCancellationHandler {
-                try await early.value
-            } onCancel: {
-                early.cancel()
-            }
+            return try await early.value
         }
         return try await fetch()
     }
@@ -1099,13 +1091,9 @@ enum PalLibrary {
     /// page is open.
     static func overview() -> String {
         guard let context = container?.mainContext else { return "" }
-        var books = FetchDescriptor<Notebook>(sortBy: [SortDescriptor(\.modifiedAt, order: .reverse)])
-        var files = FetchDescriptor<PDFItem>(sortBy: [SortDescriptor(\.lastOpenedAt, order: .reverse)])
-        books.fetchLimit = 12
-        files.fetchLimit = 12
-        let notebooks = (try? context.fetch(books)) ?? []
-        let pdfs = (try? context.fetch(files)) ?? []
-        var lines: [String] = ["Recent items (list_library has all):"]
+        let notebooks = (try? context.fetch(FetchDescriptor<Notebook>(sortBy: [SortDescriptor(\.modifiedAt, order: .reverse)]))) ?? []
+        let pdfs = (try? context.fetch(FetchDescriptor<PDFItem>(sortBy: [SortDescriptor(\.lastOpenedAt, order: .reverse)]))) ?? []
+        var lines: [String] = []
         if !notebooks.isEmpty {
             lines.append("Notebooks: " + notebooks.map { "“\($0.title)”" }.joined(separator: ", "))
         }
@@ -1160,7 +1148,7 @@ enum PalLibrary {
         let notes = inPDFs.notes.map { "\n" + $0 }.joined()
 
         guard !found.isEmpty else { return "“\(query)” doesn't come up in their titles, typed notes or PDFs. (Handwriting can't be searched.)" + notes }
-        return found.prefix(40).joined(separator: "\n") + (found.count > 40 ? "\n…and \(found.count - 40) more. Search for something narrower to see them." : "") + notes
+        return found.prefix(300).joined(separator: "\n") + (found.count > 300 ? "\n…and \(found.count - 300) more. Search for something narrower to see them." : "") + notes
     }
 
     /// The text of PDFs, searched away from the main thread, a page at a

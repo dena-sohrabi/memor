@@ -1,4 +1,3 @@
-import PencilKit
 import UIKit
 
 /// What a window shows: a notebook page or a PDF.
@@ -18,6 +17,8 @@ struct PalSnapshot {
     var imageSize: CGSize
     /// Typed notes, and on a PDF the text of the page in view.
     var text: String
+    /// Text the student selected, if any.
+    var selection: String?
 }
 
 /// Something the student circled for the study pal.
@@ -31,9 +32,6 @@ struct PalCircle: Equatable {
     let rect: CGRect
     /// The circled area, as JPEG.
     let image: Data
-    /// The text layer under the lasso, when the PDF has one. The image
-    /// remains authoritative for reading order, signs and superscripts.
-    var printedText: String? = nil
 }
 
 /// Where on a page to do something: on a PDF, which of its pages (from
@@ -98,9 +96,6 @@ protocol PalPage: AnyObject {
     /// Whether pictures can go on it (notebook pages and PDFs both take them).
     var canAddImages: Bool { get }
 
-    /// Selection can change without changing the page or its picture.
-    var palSelection: String? { get }
-    var palSnapshotArea: CGRect { get }
     /// What's on screen, and the page's text.
     func palSnapshot() -> PalSnapshot
     /// The text around where the student is (no pictures, so it's quick),
@@ -155,7 +150,6 @@ protocol PalPage: AnyObject {
     /// the box's own coordinates (see `PalInk.sketch`), in `color` (or
     /// their pen's) and `penWidth` (or as thick as theirs), and then
     /// `labels` by hand at its points. Returns what happened, for her.
-    func palMotionCanvas(pageIndex: Int?) -> PKCanvasView?
     func palDraw(_ strokes: [String], labels: [PalInk.SketchLabel], at origin: CGPoint?, size: CGSize, color: UIColor?, penWidth: CGFloat?, in place: PalPlace) -> (result: String, isError: Bool)
     func palMoveItem(_ id: UUID, to origin: CGPoint) -> String?
     func palResizeItem(_ id: UUID, width: CGFloat) -> String?

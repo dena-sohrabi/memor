@@ -15,8 +15,6 @@ import SwiftUI
 /// closes once one is saved.
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(PalSpeechStyle.preferenceKey) private var preferPersian = false
-    @AppStorage(PalHearing.key) private var hearing: PalHearing = .automatic
     @AppStorage(StudyPalVoice.isEnabledKey) private var palSounds = true
     @AppStorage(StudyPalSpeaker.isEnabledKey) private var palSpeaks = true
     @AppStorage(PalCheckIns.isEnabledKey) private var palChecksIn = true
@@ -117,15 +115,7 @@ struct SettingsView: View {
                     SettingsRow("Voice", systemImage: "person.wave.2.fill", color: .purple,
                                 value: palVoice.capitalized)
                 }
-                .disabled(!hasOpenAIKey && !Pal.shared.hasLiveCalls)
-                Toggle(isOn: $preferPersian) {
-                    SettingsLabel("Explain in Persian · فارسی", systemImage: "globe", color: .indigo)
-                }
-                NavigationLink {
-                    TranscriptionSettings()
-                } label: {
-                    SettingsRow("Transcription", systemImage: "waveform.and.mic", color: .blue, value: hearing.title)
-                }
+                .disabled(!hasOpenAIKey)
                 NavigationLink {
                     LiveCallsPage()
                 } label: {
@@ -210,7 +200,7 @@ struct SettingsView: View {
         if !chosen.mind.hasKey {
             text += " Add that key below" + (PalBrainModel.current.map { "; until then, \($0.title) does." } ?? ".")
         }
-        text += " Her voice and the pictures she draws use your OpenAI key either way. Changing the model starts a new talk with your next message."
+        text += " Her voice and the pictures she draws use your OpenAI key either way. A change takes effect from her next talk (or tap New Topic in her card)."
         return text
     }
 
@@ -305,9 +295,9 @@ enum APIKeyKind {
     var usage: String {
         switch self {
         case .claude:
-            "When Claude is her mind, your messages go to Anthropic: as text (voice messages are transcribed on your iPad or by OpenAI, depending on your settings), with pictures of the pages on your screen, their text, what you circled or selected, and what she remembers about you and those notes. Claude's small model writes down what she should remember."
+            "When Claude is her mind, your messages go to Anthropic: as text (what you say out loud is turned into text by OpenAI first), with pictures of the pages on your screen, their text, what you circled or selected, and what she remembers about you and those notes. Claude's small model writes down what she should remember."
         case .openAI:
-            "Automatic transcription may send recorded audio and study terms to OpenAI. You can choose local voice message transcription in Settings. OpenAI also speaks replies and generates pictures. When GPT is her mind, your messages go to OpenAI the same way they'd go to Anthropic for Claude. Nothing is stored on OpenAI's side for the conversation."
+            "Her ears, her voice and the pictures she draws come from OpenAI: what you say to her goes to OpenAI to be turned into text, with the words on your open pages so it's heard right; what she says goes to OpenAI to be spoken; and what she wants drawn, to be drawn. When GPT is her mind, your messages go to OpenAI the same way they'd go to Anthropic for Claude. Nothing is stored on OpenAI's side for the conversation."
         }
     }
 
@@ -438,7 +428,7 @@ private struct MemoryPage: View {
             Section {
                 Toggle("Remember Our Talks", isOn: $remembers)
             } footer: {
-                Text("She writes down what's worth remembering as you talk: about you and how you like her to be, with the most relevant notes included in each talk; about each notebook and PDF, which goes along only while it's open; and a line about each talk, which she looks up only when it helps. She also keeps the topics you study, each weak, learning or strong, from your talks and from looking back at the pages you studied on your own. It's kept in your iCloud, so it's the same on all your iPads. Swipe to delete anything.")
+                Text("She writes down what's worth remembering as you talk: about you and how you like her to be, which goes with every talk; about each notebook and PDF, which goes along only while it's open; and a line about each talk, which she looks up only when it helps. She also keeps the topics you study, each weak, learning or strong, from your talks and from looking back at the pages you studied on your own. It's kept in your iCloud, so it's the same on all your iPads. Swipe to delete anything.")
             }
 
             if store.isEmpty {
@@ -566,9 +556,6 @@ private struct PrivacyPage: View {
             }
             Section("Sent to Her Mind (Anthropic or OpenAI), When You Message Her") {
                 Text("Your message as text, pictures of the pages on your screen and their text, what you circled or selected, what she remembers about you and those notes, and what she finds when she searches your notes for you. When a talk pauses, the same company's small model writes down what she should remember from it. After you've studied on your own for a while, that small model also gets how long you spent on each page, the text of the pages you spent the most time on, what you highlighted and typed there, and pictures of your handwriting on notebook pages, to update her topics. That's off when Remember Our Talks is off.")
-            }
-            Section("Voice Messages") {
-                Text("English on iPad and Whisper on iPad process recordings locally. Automatic may send audio and vocabulary to OpenAI if local recognition fails, English isn’t primary, Persian is a preferred language or Explain in Persian is on. The OpenAI option always sends them. Transcripts go to the selected tutor model.")
             }
             Section("Sent Through Your Live Server, in a Call") {
                 Text("While a live call is on, your voice goes through your own Memor Live server, which passes it on without keeping it, to OpenAI's GPT-Live, with the words on your open pages so they're heard right. What you ask goes on to her mind as above, and her answers go back to GPT-Live to be spoken. Your OpenAI key for calls is on that server, not on this iPad.")

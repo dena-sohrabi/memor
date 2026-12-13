@@ -99,7 +99,6 @@ final class PalStudyReflection {
     }
 
     private func lookBack(at trail: PalStudyTrail, mind: PalMind, context: ModelContext) async -> Bool {
-        let revision = PalMemoryStore.shared.deletionRevision
         let started = ContinuousClock.now
         let titles = StudyHistory.currentTitles(context: context)
         // The notebooks and PDFs ("i1") and her notes on them ("m1"), by
@@ -127,7 +126,7 @@ final class PalStudyReflection {
         let topics = store.topics.sorted { a, b in
             let (x, y) = (a.items.contains(where: ids.contains), b.items.contains(where: ids.contains))
             return x != y ? x : a.updated > b.updated
-        }.prefix(16)
+        }.prefix(40)
 
         parts.append(.text("""
             Today is \(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day().year())). They studied on their own from \(trail.start.formatted(.dateTime.weekday(.wide).hour().minute())) to \(trail.end.formatted(.dateTime.weekday(.wide).hour().minute())).
@@ -139,13 +138,12 @@ final class PalStudyReflection {
             \(trail.describe(titles: titles, pagesEach: 12))
 
             Topics she's keeping track of:
-            \(topics.isEmpty ? "(none yet)" : store.describe(Array(topics), withEvidence: false))
+            \(topics.isEmpty ? "(none yet)" : store.describe(Array(topics)))
 
             The pages they spent the most time on or came back to, with what's on them:
             """))
         parts += await pages(of: trail, keys: keys, context: context)
 
-        guard PalMemoryStore.isOn, store.deletionRevision == revision else { return false }
         let reply: String
         do {
             reply = try await ask(parts, mind: mind)
@@ -153,7 +151,6 @@ final class PalStudyReflection {
             PalMemoryWriter.log.error("Couldn't look back at study: \(error.localizedDescription, privacy: .public)")
             return false
         }
-        guard PalMemoryStore.isOn, store.deletionRevision == revision else { return false }
         guard var update = PalMemoryUpdate(reply: reply) else {
             PalMemoryWriter.log.error("The look-back reply wasn't JSON.")
             return false

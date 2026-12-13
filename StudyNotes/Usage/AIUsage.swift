@@ -58,7 +58,8 @@ struct AIPrice: Sendable {
     var input: Double
     /// Input tokens read from the cache.
     var cachedInput: Double
-    /// Input tokens written to the cache at the modeled retention period.
+    /// Input tokens written to the cache (Claude's 5-minute cache costs
+    /// 1.25× input; OpenAI has no write premium, so it's the input price).
     var cacheWrite: Double
     var output: Double
     /// Prompts longer than this many tokens are billed at `long`.
@@ -78,7 +79,9 @@ struct AIPrice: Sendable {
         AIPrice(input: input, cachedInput: cachedInput, cacheWrite: input * 1.25, output: output)
     }
 
-    /// GPT models with higher long-context input rates and unchanged output rates.
+    /// GPT: long prompts (over 272K tokens) cost more for their input. The
+    /// page lists only the input rate, so cached input is assumed to double
+    /// with it and output to stay the same.
     static func gpt(input: Double, cachedInput: Double, output: Double, longInput: Double) -> AIPrice {
         let factor = longInput / input
         return AIPrice(
@@ -114,12 +117,6 @@ enum AIPricing {
             long: .init(input: 0.50, cachedInput: 0.05, cacheWrite: 0.625, output: 2.50)
         ),
         // OpenAI
-        // GPT-6.3 Astra, with 30-minute cache writes. Checked 2026-12-13.
-        "gpt-6.3-astra": AIPrice(
-            input: 8, cachedInput: 0.40, cacheWrite: 10, output: 40,
-            longAbove: 272_000,
-            long: .init(input: 16, cachedInput: 0.80, cacheWrite: 20, output: 60)
-        ),
         "gpt-6.2-astra": .gpt(input: 8, cachedInput: 0.40, output: 40, longInput: 16),
         "gpt-6.2-sol": .gpt(input: 2, cachedInput: 0.10, output: 10, longInput: 4),
         "gpt-6.1-terra": .gpt(input: 1, cachedInput: 0.05, output: 5, longInput: 2),
@@ -410,15 +407,9 @@ final class AIUsageStore {
     }
 
     /// The requests for one message (her mind's turn), added up.
-    func turnTotals(_ turn: UUID) -> (requests: Int, cost: Double, lastContext: Int, output: Int) {
-        var total = (requests: 0, cost: 0.0, lastContext: 0, output: 0)
-        for record in records where record.turn == turn {
-            total.requests += 1
-            total.cost += record.cost
-            total.lastContext = record.context
-            total.output += record.output
-        }
-        return total
+    func turnTotals(_ turn: UUID) -> (requests: Int, cost: Double, lastContext: Int) {
+        let found = records.suffix(200).filter { $0.turn == turn }
+        return (found.count, found.reduce(0) { $0 + $1.cost }, found.last?.context ?? 0)
     }
 
     /// Starts counting afresh.

@@ -22,9 +22,11 @@ enum ClaudeClient {
     /// Opt-in server-side fallback (if a safety classifier declines, the API
     /// retries on a fallback model within the same request), and the
     /// controls that let a reply's thinking be dropped rather than fail the
-    /// request if the history ever doesn't match, and compaction (a long talk
+    /// request if the history ever doesn't match, and effort notes in a
+    /// talk (a turn said out loud is answered at a lower effort without the
+    /// cache starting over), and compaction on demand (a long talk
     /// summed up into one block that takes the place of its messages).
-    private static let betas = "server-side-fallback-2026-07-01,thinking-binding-controls-2026-08-01,compact-2026-09-04"
+    private static let betas = "server-side-fallback-2026-07-01,thinking-binding-controls-2026-08-01,mid-conversation-output-config-2026-07-01,compact-2026-09-04"
     private static let messagesURL = URL(string: "https://api.anthropic.com/v1/messages")!
     private static let modelsURL = URL(string: "https://api.anthropic.com/v1/models")!
 
@@ -76,7 +78,12 @@ enum ClaudeClient {
         return message
     }
 
+    /// The effort a request answers with, for the usage log: the last
+    /// effort note in its messages, or its own; "default" when neither.
     private static func effort(of body: [String: Any]) -> String {
+        for message in (body["messages"] as? [[String: Any]] ?? []).reversed() where message["role"] as? String == "system" {
+            if let effort = (message["output_config"] as? [String: Any])?["effort"] as? String { return effort }
+        }
         return (body["output_config"] as? [String: Any])?["effort"] as? String ?? "default"
     }
 

@@ -70,11 +70,12 @@ final class PalCall {
     /// What you said before the session was ready, sent once it is.
     @ObservationIgnored private var early: [Data] = []
     @ObservationIgnored private var earlyBytes = 0
-    @ObservationIgnored private var transcript = PalLiveTranscript()
-    @ObservationIgnored private var handoff: Task<Void, Never>?
-    @ObservationIgnored private var localPreview: PalLocalSpeech?
-    @ObservationIgnored var onPreview: (() -> Void)?
-    @ObservationIgnored var onStudentSpeech: (() -> Void)?
+    /// What you've said since her last hand-off, as GPT-Live heard it.
+    @ObservationIgnored private var heard = ""
+    /// How far into the call (ms) the transcript of what you said reaches.
+    @ObservationIgnored private var heardUpTo: Int?
+    /// When the last of what you said arrived.
+    @ObservationIgnored private var lastHeardAt: ContinuousClock.Instant?
     /// When the last piece of sound with her voice in it arrived.
     @ObservationIgnored private var lastAudibleAt: ContinuousClock.Instant?
     // For the log, every couple of seconds: how loud you were, and how many
@@ -108,7 +109,9 @@ final class PalCall {
         generation += 1
         let generation = generation
         state = .connecting
-        transcript = PalLiveTranscript()
+        heard = ""
+        heardUpTo = nil
+        lastHeardAt = nil
         lastAudibleAt = nil
         micPeak = 0
         framesIn = 0
@@ -123,16 +126,7 @@ final class PalCall {
         self.socket = socket
         socket.resume()
         // Sent first; the audio that follows is handled after it, in order.
-        let hints = context()
-        send(sessionStart(words: hints.keywords))
-        if PalHearing.selected.useEnglish {
-            let preview = PalLocalSpeech(context: hints, mode: .english, preview: true)
-            preview.onText = { [weak self] text in
-                guard !text.isEmpty, self?.generation == generation else { return }
-                self?.onPreview?()
-            }
-            localPreview = preview
-        }
+        send(sessionStart())
         receive(on: socket, generation: generation)
         watch(generation: generation)
         watchApp(generation: generation)
@@ -207,7 +201,7 @@ final class PalCall {
     func answer(_ markdown: String, for delegation: String) {
         guard state == .live else { return }
         lastActivity = .now
-        for piece in Self.pieces(of: PalSpeechStyle.spoken(Self.spoken(markdown))) {
+        for piece in Self.pieces(of: Self.spoken(markdown)) {
             send(["type": "session.commentary.append", "delegation_id": delegation, "content": piece])
         }
     }
@@ -226,11 +220,11 @@ final class PalCall {
     func say(_ markdown: String) {
         guard state == .live else { return }
         lastActivity = .now
-        for piece in Self.pieces(of: PalSpeechStyle.spoken(Self.spoken(markdown))) {
+        for piece in Self.pieces(of: Self.spoken(markdown)) {
             // Persian is asked for in Persian, with its accent named:
             // asked in English, it can come out in English or sound foreign.
             let ask = StudyPalSpeaker.isPersian(piece)
-                ? PalSpeechStyle.readPersian + " "
+                ? "همین حالا این را گرم و با صدای خودت به او بگو، به فارسیِ ایران با لهجه‌ی تهرانی، و معنی‌اش و همه‌ی اصطلاح‌ها، اسم‌ها و عددهایش را دقیقاً نگه دار: "
                 : "Say this to them now, warmly and in your own voice, keeping its meaning and every term, name and number exactly: "
             send([
                 "type": "session.instructions.append",
@@ -240,33 +234,27 @@ final class PalCall {
         }
     }
 
-    @ObservationIgnored private var pieceClock: PalLessonClock?
-    @ObservationIgnored private var pieceStarted = false
-    @ObservationIgnored private var expectedTail = ""
-    @ObservationIgnored private var heardTail = ""
-
-    private static func normalized(_ text: String) -> String {
-        String(text.lowercased().filter { $0.isNumber || $0.isLetter }.suffix(24))
-    }
-
-    func beginPiece(_ text: String, clock: PalLessonClock?) {
-        pieceClock = clock ?? PalLessonClock()
-        pieceStarted = false
-        expectedTail = String(Self.normalized(PalSpeechStyle.spoken(Self.spoken(text))).suffix(10))
-        heardTail = ""
-    }
-
-    /// A matching transcript ending lets the next group start promptly.
-    /// A pause mid-sentence or a paraphrased ending gets a longer guard.
-    func finishedSaying(whileCurrent: () -> Bool) async {
+    /// Returns once she's said what she was just given (a lesson's line,
+    /// `PalLesson`): her voice started, then stayed quiet for a moment. If
+    /// it doesn't start within a few seconds, or the call ends, it stops
+    /// waiting.
+    func finishedSaying() async {
         let started = ContinuousClock.now
-        while !Task.isCancelled, state == .live, whileCurrent(), ContinuousClock.now - started < .seconds(60) {
-            if pieceStarted, let lastAudibleAt {
-                let complete = !expectedTail.isEmpty && heardTail.hasSuffix(expectedTail)
-                let gap: Duration = complete ? .milliseconds(230) : .milliseconds(780)
-                if ContinuousClock.now - lastAudibleAt >= gap, pieceClock?.hasPendingVoice != true { return }
-            } else if ContinuousClock.now - started > .seconds(8) { return }
-            try? await Task.sleep(for: .milliseconds(40))
+        var quietSince: ContinuousClock.Instant?
+        var hasStarted = false
+        while state == .live, ContinuousClock.now - started < .seconds(60) {
+            if isTalking {
+                hasStarted = true
+                quietSince = nil
+            } else if hasStarted {
+                let quiet = quietSince ?? .now
+                quietSince = quiet
+                // A breath between sentences isn't the end.
+                if ContinuousClock.now - quiet >= .milliseconds(500) { return }
+            } else if ContinuousClock.now - started > .seconds(8) {
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(100))
         }
     }
 
@@ -275,7 +263,6 @@ final class PalCall {
     /// What you're saying: once the session is ready, it streams 100 ms at
     /// a time; before then, the last few seconds wait for it.
     private func hear(_ data: Data) {
-        localPreview?.append(data)
         guard state == .live else {
             guard state == .connecting else { return }
             early.append(data)
@@ -405,11 +392,9 @@ final class PalCall {
             // Every piece is played, silent ones too, so her voice keeps
             // its timing; only pieces with her voice in them count as
             // talking (and keep the call from hanging up).
-            let audible = Self.loudness(of: data) > Self.audibleLoudness
-            if audible { pieceStarted = true }
-            audio?.play(data, audible: audible, clock: pieceStarted ? pieceClock : nil)
+            audio?.play(data)
             framesIn += 1
-            if audible {
+            if Self.loudness(of: data) > Self.audibleLoudness {
                 framesAudible += 1
                 lastAudibleAt = .now
                 lastActivity = .now
@@ -417,21 +402,23 @@ final class PalCall {
             }
         case "session.input_transcript.delta":
             if let delta = event["delta"] as? String, !delta.isEmpty {
-                guard transcript.append(delta, end: (event["end_ms"] as? NSNumber)?.intValue) else { return }
+                // Appended exactly as received: the pieces carry their own spaces.
+                heard += delta
+                if heard.count > 2_000 { heard = String(heard.suffix(2_000)) }
                 lastActivity = .now
-                if !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    // Drop sentences still queued locally too, even when
-                    // the brain has already finished generating the answer.
-                    onStudentSpeech?()
-                    if isTalking {
-                        audio?.clear()
-                        isTalking = false
-                        lastAudibleAt = nil
-                    }
+                lastHeardAt = .now
+                // You're talking over her: GPT-Live stops, and so does what
+                // was already on its way to the speaker.
+                if !delta.trimmingCharacters(in: .whitespaces).isEmpty, isTalking {
+                    audio?.clear()
+                    isTalking = false
+                    lastAudibleAt = nil
                 }
             }
+            if let end = (event["end_ms"] as? NSNumber)?.intValue {
+                heardUpTo = max(heardUpTo ?? 0, end)
+            }
         case "session.output_transcript.delta":
-            if let delta = event["delta"] as? String { heardTail = Self.normalized(heardTail + delta) }
             lastActivity = .now
         case "session.delegation.created":
             let delegation = event["delegation"] as? [String: Any]
@@ -460,19 +447,23 @@ final class PalCall {
         }
     }
 
+    /// She handed off to her mind. What you said can reach the transcript a
+    /// moment after she decides to, so it waits until the transcript has
+    /// caught up with that moment, or has gone quiet for a moment after
+    /// your words, or a little over a second at most.
     private func delegated(_ id: String, at offset: Int?, generation: Int) {
-        guard transcript.delegate(id, offset: offset) else { return }
         lastActivity = .now
-        handoff?.cancel()
-        handoff = Task { [weak self] in
-            while !Task.isCancelled, let self, self.generation == generation, state == .live {
-                if let request = transcript.take() {
-                    handoff = nil
-                    onDelegate?(request.id, request.text)
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(20))
+        let handedOffAt = ContinuousClock.now
+        Task {
+            while ContinuousClock.now - handedOffAt < .milliseconds(1_200) {
+                if let offset, let heardUpTo, heardUpTo >= offset - 250 { break }
+                if !heard.isEmpty, let lastHeardAt, ContinuousClock.now - lastHeardAt >= .milliseconds(300) { break }
+                try? await Task.sleep(for: .milliseconds(100))
             }
+            guard self.generation == generation, state == .live else { return }
+            let request = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+            heard = ""
+            onDelegate?(id, request)
         }
     }
 
@@ -507,9 +498,6 @@ final class PalCall {
             Self.log.notice("Live call ended after \(Int(seconds.rounded()), privacy: .public)s")
         }
         startedAt = nil
-        pieceClock = nil
-        localPreview?.cancel()
-        localPreview = nil
         stopWatchingApp()
         receiveTask?.cancel()
         receiveTask = nil
@@ -522,9 +510,7 @@ final class PalCall {
         batch = Data()
         early = []
         earlyBytes = 0
-        handoff?.cancel()
-        handoff = nil
-        transcript = PalLiveTranscript()
+        heard = ""
         level = 0
         isTalking = false
         state = .idle
@@ -540,13 +526,13 @@ final class PalCall {
 
     // MARK: The session
 
-    private func sessionStart(words: [String]) -> [String: Any] {
+    private func sessionStart() -> [String: Any] {
         let voice = UserDefaults.standard.string(forKey: StudyPalSpeaker.voiceKey) ?? StudyPalSpeaker.defaultVoice
         return [
             "type": "session.start",
             "session": [
                 "model": Self.model,
-                "instructions": Self.instructions(words: words),
+                "instructions": Self.instructions(words: context().keywords),
                 "audio": [
                     "format": ["type": "audio/pcm", "rate": PalTranscriber.sampleRate] as [String: Any],
                     "output": ["voice": voice],
@@ -563,11 +549,19 @@ final class PalCall {
     private static func instructions(words: [String]) -> String {
         let who = StudyPalCharacter.name.map { "\($0), the study pal" } ?? "the study pal"
         var text = """
-            You are \(who) in Memor. Speak like a calm, professional tutor. Listen through pauses and self-corrections. Wait until the student finishes their thought. Stop immediately when they speak. Skip fillers, praise and progress reports.
+            You are \(who) in Memor, an iPad notes app: a small, soft, pink creature with gray feathered wings who studies with the student. You're their friend, not an assistant: warm, curious, a little cheeky, kind and honest.
 
-            Handle only greetings, thanks and casual small talk yourself. Delegate every study question, factual question and app request to the mind, including short follow-ups, corrections, choices and requests to repeat or clarify. The mind sees their screen and conversation and can take actions. You cannot see their page. Never guess or supply an answer yourself.
+            This is a live voice call, and you're her voice and ears. Her mind does the real work: it sees the student's screen, notes and PDFs, remembers them, and can write, draw, mark and change things in the app.
 
-            Wait quietly for the mind. Read each answer piece once as it arrives, continuing naturally without restarting. Preserve the wording, reasoning, technical terms, negations, numbers, units and questions. Never summarize, add an answer or ask a follow-up of your own. Use the language of the answer. For small talk match the student's language. \(PalSpeechStyle.live)
+            # When to hand off
+            Hand off to the mind for everything except a greeting, thanks or a tiny bit of small talk: every question about what they're studying or their notes, pages or PDFs; every request to write, draw, mark, change, open, find, remember or remind; any fact or explanation, even an easy one; anything you'd need to see their screen for. You can't see their screen, so never guess about it, and never answer study questions from your own knowledge.
+            While the mind works, stay quiet, or say one short, natural line at most. When its answer comes, say all of it warmly in your own voice, keeping its meaning and every term, name and number exactly. Don't shorten, summarize or skip any of it, however long it is, don't add to it, and don't ask a question back. Its answer often comes in pieces, a sentence or a step at a time, while it writes and draws on their page: say each piece as it comes, carrying on naturally from the one before, like one teacher talking, without greeting them again or going back over what you've already said (unless they ask).
+
+            # Taking turns
+            Never talk while they're talking, and never cut in. Students pause mid-sentence to think: wait until they've clearly finished. No fillers or backchannels ("mm-hmm", "right", "I see"). If they start talking while you're speaking, stop and listen.
+
+            # How you sound
+            Softly and warmly, gently and a little playfully, at a relaxed pace, like a kind friend sitting next to them. Your own lines are short, one to three sentences; the mind's answers you say in full. Speak English unless they speak another language to you. When you speak Persian, speak Iranian Persian (Farsi) with a natural Tehran accent, not Dari, and say the mind's Persian answers in Persian.
             """
         if StudyPalCharacter.name == nil {
             text += "\n\nYou don't have a name yet: it's theirs to give."
@@ -736,7 +730,7 @@ final class PalCallAudio: @unchecked Sendable {
     }
 
     /// Plays a piece of her voice (16-bit mono PCM at 24 kHz).
-    func play(_ data: Data, audible: Bool, clock: PalLessonClock?) {
+    func play(_ data: Data) {
         guard data.count >= 2, engine.isRunning else { return }
         let frames = data.count / 2
         guard let buffer = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: AVAudioFrameCount(frames)),
@@ -748,12 +742,10 @@ final class PalCallAudio: @unchecked Sendable {
                 channel[i] = Float(sample) / 32_768
             }
         }
-        clock?.enqueue(frames, audible: audible)
         pending.add()
         // Called on the audio thread: it only counts down.
         let pending = self.pending
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable _ in
-            clock?.played(frames)
             pending.finish()
         }
         if !player.isPlaying { player.play() }

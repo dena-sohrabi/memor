@@ -35,7 +35,7 @@ enum PalPracticeTools {
                                         "prompt": text("The question, complete on its own."),
                                         "options": ["type": "array", "items": ["type": "string"], "description": "For multiple choice, the options without numbers or letters (usually 4). Empty for short answer."] as [String: Any],
                                         "correct_option": ["type": ["integer", "null"], "description": "For multiple choice, the right option, from 1. Null for short answer."],
-                                        "answer": text("Copy the exact text at correct_option, without its label. For short answers give a model answer."),
+                                        "answer": text("The right answer: the right option's text, or a short model answer to check theirs against."),
                                         "explanation": text("Why it's right, shown once they've answered: the reasoning or mechanism behind it, and what makes the tempting wrong answers wrong, the way a good teacher would explain it."),
                                         "topic": text("The topic it tests, named as in your topics (get_topics) when it's one of them."),
                                         "source_item": ["type": ["string", "null"], "description": "The notebook or PDF it came from: its item_id, or an open page's name (N1, P1). Null if it isn't from one."],
@@ -106,25 +106,25 @@ enum PalPracticeTools {
                 continue
             }
             let kind = PracticeQuestion.Kind(rawValue: string(json["type"]) ?? "") ?? .multipleChoice
-            let options = (json["options"] as? [String] ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            var answer = string(json["answer"]) ?? ""
+            let options = (json["options"] as? [Any] ?? []).compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
             var correct: Int?
             if kind == .multipleChoice {
                 guard (2...8).contains(options.count) else {
                     problems.append("Question \(position) needs 2 to 8 options (it has \(options.count)).")
                     continue
                 }
-                guard let right = json["correct_option"] as? Int, (1...options.count).contains(right) else {
+                guard let right = number(json["correct_option"]), (1...options.count).contains(right) else {
                     problems.append("Question \(position): correct_option must be one of its options, from 1 to \(options.count).")
                     continue
                 }
-                guard PalQuestion.consistent(options: options, index: right - 1, answer: answer) else {
-                    problems.append("Question \(position) needs distinct, nonempty options and the exact answer text at correct_option. Re-solve the question and reconcile the key.")
+                guard Set(options).count == options.count else {
+                    problems.append("Question \(position) has the same option twice.")
                     continue
                 }
                 correct = right - 1
-                answer = options[right - 1]
             }
+            var answer = string(json["answer"]) ?? ""
+            if answer.isEmpty, let correct { answer = options[correct] }
             guard !answer.isEmpty else {
                 problems.append("Question \(position) needs an answer.")
                 continue
@@ -207,8 +207,8 @@ enum PalPracticeTools {
             var lines = ["", "\(index + 1). [\(question.kind == .multipleChoice ? "multiple choice" : "short answer")\(question.topic.isEmpty ? "" : ", \(question.topic)")] \(question.prompt)"]
             if question.kind == .multipleChoice {
                 for (optionIndex, option) in question.options.enumerated() {
-                    let marks = [optionIndex == question.correctOption ? "stored key" : nil, optionIndex == answer.choice ? "their pick" : nil].compactMap { $0 }
-                    lines.append("   [\(PracticeQuestion.optionLabel(optionIndex, rightToLeft: question.isRightToLeft))] \(option)\(marks.isEmpty ? "" : " ← \(marks.joined(separator: ", "))")")
+                    let marks = [optionIndex == question.correctOption ? "right" : nil, optionIndex == answer.choice ? "their pick" : nil].compactMap { $0 }
+                    lines.append("   \(optionIndex + 1)) \(option)\(marks.isEmpty ? "" : " ← \(marks.joined(separator: ", "))")")
                 }
                 if answer.choice == nil { lines.append("   Not answered\(set.isFinished ? "" : " yet").") }
             } else {
