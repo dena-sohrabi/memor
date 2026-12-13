@@ -1186,13 +1186,16 @@ extension NotebookCanvasController: PalPage {
         textBoxes.allViews.map { (frame: $0.frame, text: $0.textView.attributedText ?? NSAttributedString()) }
     }
 
+    var palSelection: String? { nil }
+    var palSnapshotArea: CGRect { visibleArea }
+
     func palSnapshot() -> PalSnapshot {
         let area = visibleArea
         let hasContent = contentBounds()?.intersects(area) ?? false
         let picture = hasContent
             ? PalRender.notebook(area: area, drawing: canvasView.drawing, textBoxes: textBoxSnapshots, images: images.thumbnailImages)
             : nil
-        return PalSnapshot(image: picture?.image, area: area, imageSize: picture?.size ?? .zero, text: palNotes(pageIndex: nil), selection: nil)
+        return PalSnapshot(image: picture?.image, area: area, imageSize: picture?.size ?? .zero, text: palNotes(pageIndex: nil))
     }
 
     func palLook(at area: CGRect?, pageIndex: Int?, labelHandwriting: Bool) -> (image: Data, area: CGRect)? {
@@ -1523,8 +1526,8 @@ extension NotebookCanvasController: PalPage {
             spot = found.origin
         } else {
             let size = sizes[index]
-            spot = PalSpot.find(for: size, preferred: preferred(size), visible: visible, taken: taken, below: contentBounds()?.maxY ?? preferred(size).y,
-                                prefersScreen: prefersScreen, allowed: allowed)
+            let target = preferred(size)
+            spot = CGPoint(x: target.x, y: (contentBounds()?.maxY ?? target.y) + 40)
         }
         // With no free spot on the sheets around, the nearest place on paper.
         let size = sizes[index]

@@ -1,0 +1,29 @@
+# Study pal performance
+
+A student should get a direct reply or see the first useful action quickly. Measure preparation, time to first text or tool, and time to completion separately. The last of these includes time spent speaking, handwriting and waiting for student choices.
+
+## What changed
+
+- The main request starts without sending a separate effort check. Local English and Persian cues choose low effort for recognized short interactions, medium by default and high for explicit reasoning tasks. A circle alone stays at medium because the router cannot judge a picture. The model selected in Settings still answers.
+- The work instructions are about 5,000 characters with image generation off, down from about 24,100. These counts exclude personality, memory, schemas and page context. The full tool set stays available. Simple edits use page tools directly. A single successful lesson explicitly marked as the final answer ends after its results are recorded. Failed or unfinished lessons can still get a follow-up.
+- Unchanged pages reuse their snapshot. PDF selections are read separately on every message. A PDF read returns at most 12 pages, stopping at a page boundary after 24,000 characters with a continuation hint. Search returns up to 40 hits. The library overview fetches only the 12 most recent items of each kind.
+- Claude no longer replays the conversation while idle to extend the cache. A return after the cache expires may therefore cost more. A long Claude talk requests a summary at 56,000 reported input tokens. GPT uses local excerpts at that size or after 16 turns, keeping the latest two or six complete turns respectively. Older details may be missing. The chat displayed on the device remains intact through compaction.
+- Each new talk includes up to 12 personal notes and 12 preferences, each group within 1,600 characters. Relevance to the first message comes first, then recency. The rest stays searchable. Repeated saves for the same talk share a writer. An update includes the previous summary, at most two previously processed lines and the new material within the transcript limit. Check-ins, quiet study reflection and memory updates can still incur charges.
+- Lesson parsing consumes only the incoming JSON fragment. Chat advances when ink lands. Voice still waits for spoken lines. Placement checks the preferred rectangle before searching outward. If automatic placement on a PDF runs out of space, it returns a failure so the model can choose another approach.
+
+## Limits
+
+| Request | Output tokens across rounds | Maximum rounds |
+| --- | ---: | ---: |
+| Check-in | 2,048 | 3 |
+| Low effort | 4,096 | 12 |
+| Medium effort | 16,384 | 12 |
+| High effort | 32,768 | 12 |
+
+The app pauses after three consecutive rounds where the same list of tools all failed, or before another round with fewer than 512 output tokens left. It saves completed results before pausing. Output accounting depends on provider usage reports. These limits do not cap the bill. Input, searches, image generation, speech and background work have separate costs.
+
+## Verification
+
+Run `Tools/PalChecks/check.sh` on a Mac with Xcode. It checks effort routing, stopping conditions, memory ranking, streamed lesson parsing, GPT history boundaries and placement against an exhaustive grid. `Tools/InkRender/render.sh` renders English, Persian and mixed handwriting samples.
+
+To measure real usage, compare the same page and model across builds with a short question, a follow-up selection, a worked problem, a chat lesson and a spoken lesson. Use the `ai` log for preparation, first text or tool, rounds and elapsed time. Join the turn ID to the `usage` log for input, cache reads and writes, output, effort and estimated cost. Compare cold and warm talks separately. Check answer accuracy, missing steps and repeated writing alongside latency. Include background requests and voice in a session total.

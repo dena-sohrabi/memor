@@ -8,8 +8,8 @@ import UIKit
 /// diagram, a label, a mark, a picture), with her usual page tools. Steps
 /// play in order: her voice says the line while her hand (`PalHand`)
 /// writes, paced to take about as long, and the next step starts once both
-/// are done. In Chat mode the line shows in her card instead, with time to
-/// read it.
+/// are done. In Chat mode the line shows in her card instead, where they
+/// can read at their own pace.
 ///
 /// It starts as soon as its first step has come in, while her mind is
 /// still writing the rest (`feed`), so she starts teaching within moments
@@ -107,18 +107,30 @@ final class PalLesson {
     /// on (from 0): steps that don't say stay on it when the PDF scrolls.
     private var pdfPages: [UUID: Int] = [:]
 
-    init(context: PalTools.Context, voice: Voice) {
+    private let spoken: Bool
+    private var finalAnswer = false
+    private var invalidInput = false
+    private var hasFailure: Bool { invalidInput || steps.isEmpty || results.values.contains { $0.hasPrefix("Didn't work:") } }
+
+    /// The model explicitly ended this request with its lesson. Let it
+    /// recover from a failed step even when earlier steps changed the page.
+    var completesRequest: Bool {
+        isFinished && finalAnswer && !isStopped && !hasFailure && played == steps.count &&
+            steps.contains { !$0.say.isEmpty }
+    }
+
+    init(context: PalTools.Context, voice: Voice, spoken: Bool) {
+        self.spoken = spoken
         self.context = context
         self.voice = voice
     }
 
-    /// At least one step has played.
-    var hasStarted: Bool { played > 0 }
+    /// A step can already have changed the page while awaiting its audio.
+    private(set) var hasStarted = false
 
     // MARK: Input
 
-    /// The lesson's input so far, as it streams in: each step starts as
-    /// soon as it's complete.
+    /// One new fragment. Each step starts as soon as it's complete.
     func feed(_ json: String) {
         guard !isInputComplete, !isStopped else { return }
         for object in scanner.feed(json) { add(object) }
@@ -128,10 +140,12 @@ final class PalLesson {
     /// from the whole of it.
     func finish(arguments: String) {
         guard !isInputComplete else { return }
-        feed(arguments)
         if let input = (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) as? [String: Any],
            let all = input["steps"] as? [Any] {
             for object in all.dropFirst(received) { add(object as? [String: Any] ?? [:]) }
+            finalAnswer = input["final_answer"] as? Bool == true && received == all.count
+        } else {
+            invalidInput = true
         }
         isInputComplete = true
         wake()
@@ -144,6 +158,7 @@ final class PalLesson {
         var tool = (object["tool"] as? String)?.trimmingCharacters(in: .whitespaces)
         if tool?.isEmpty ?? true || tool == "null" || tool == "none" { tool = nil }
         let input = object["input"] as? [String: Any] ?? [:]
+        if tool == nil && say.isEmpty { invalidInput = true }
         if let tool, Self.slowTools.contains(tool), !isStopped {
             PalTools.prefetchPicture(tool, input: input)
         }
@@ -168,6 +183,7 @@ final class PalLesson {
     private func play() async {
         while !isStopped {
             if played < steps.count {
+                hasStarted = true
                 await perform(steps[played], number: played + 1)
                 played += 1
             } else if isInputComplete {
@@ -207,7 +223,9 @@ final class PalLesson {
     func result() async -> PalTools.Outcome {
         if !isFinished { await withCheckedContinuation { waiters.append($0) } }
         var lines: [String] = []
-        if isStopped, played < steps.count {
+        if invalidInput || steps.isEmpty {
+            lines.append("Invalid lesson. Do not repeat completed steps. Fix only missing work.")
+        } else if isStopped, played < steps.count {
             lines.append("Stopped after step \(played) of \(steps.count).")
         } else {
             lines.append("Taught all \(steps.count) steps. They heard (or read) each line as it played, while you wrote, so don't repeat any of it; at most, end with one short line. Don't add to what you taught now: only if a step didn't work, fix just that.")
@@ -215,14 +233,12 @@ final class PalLesson {
         for number in results.keys.sorted() {
             if let result = results[number] { lines.append("Step \(number): \(result)") }
         }
-        let failed = results.values.contains { $0.hasPrefix("Didn't work:") }
-        return .text(lines.joined(separator: "\n"), isError: failed && !changedPage, changedPage: changedPage)
+        return .text(lines.joined(separator: "\n"), isError: hasFailure && !changedPage, changedPage: changedPage)
     }
 
     /// One step: she says its line while she does its part on the page,
     /// and it's over once both are.
     private func perform(_ step: Step, number: Int) async {
-        let started = ContinuousClock.now
         let line = step.say
         let words = line.split(whereSeparator: \.isWhitespace).count
         var speaking: Task<Bool, Never>?
@@ -234,19 +250,13 @@ final class PalLesson {
         if step.tool != nil {
             // Her hand takes about as long as the line (at a relaxed pace
             // of a little over two words a second).
-            PalHand.shared.paceTarget = max(Double(words) / 2.4, 0.8)
+            PalHand.shared.paceTarget = spoken ? max(Double(words) / 2.4, 0.8) : nil
             await act(step, number: number)
             PalHand.shared.paceTarget = nil
         }
-        let wasSaid = await speaking?.value ?? false
-        if !wasSaid, !line.isEmpty, !isStopped {
-            // Not said out loud: time to read it before the next step (a
-            // step that really explains something is a few sentences).
-            let reading = min(max(Double(words) / 3.5, 1), 20)
-            let elapsed = ContinuousClock.now - started
-            let rest = Duration.seconds(reading) - elapsed
-            if rest > .zero { try? await Task.sleep(for: rest) }
-        }
+        // Spoken steps finish with the audio. Chat leaves the line on
+        // screen and advances as soon as the ink lands.
+        _ = await speaking?.value
     }
 
     /// Does a step's part on the page, placed as the lesson goes.
@@ -400,7 +410,7 @@ final class PalLesson {
             turnedTo = page
             let key = Self.key(page, pdfPage: nil)
             if lastBlock?.page != key {
-                let visible = page.palSnapshot().area
+                let visible = page.palSnapshotArea
                 let inset = min(max(visible.width * 0.06, 24), 60)
                 boardTop = (CGRect(x: visible.minX + inset, y: visible.minY + inset - 18,
                                    width: max(visible.width - inset * 2, 1), height: 0), key)
@@ -537,7 +547,7 @@ final class PalLesson {
             ? " Pictures (draw_picture, add_image_from_web) start being made the moment you send their step and go on the page when ready, while you go on, so say what's coming (\"I'll put a picture of it beside this\")."
             : ""
         let description = """
-            Do things on their page while you talk them through it, the way a tutor does: explaining at a board, and just as much checking their answers, correcting, marking or writing questions. One step at a time, so they follow along as it appears instead of waiting for it all and hearing about it after. Each step is a line you say (out loud in Voice mode, in your card in Chat) and, usually, one thing you do on the page while you say it: a heading, a key phrase, a formula or an example by hand, a part of a diagram with its labels, a mark, a picture. Memor plays the steps in order the moment each one comes in: your hand writes while you talk, paced to your line, and the next step starts when both are done. Say more than you write, like a teacher: a full, natural sentence out loud, a few key words on the page.
+            Teach a multi-step explanation while writing on their page. For a simple edit use the page tool directly. One step at a time, so they follow along as it appears instead of waiting for it all and hearing about it after. Each step is a line you say (out loud in Voice mode, in your card in Chat) and, usually, one thing you do on the page while you say it: a heading, a key phrase, a formula or an example by hand, a part of a diagram with its labels, a mark, a picture. Memor plays the steps in order the moment each one comes in: your hand writes while you talk, paced to your line, and the next step starts when both are done. Say more than you write, like a teacher: a full, natural sentence out loud, a few key words on the page.
 
             Put the whole explanation in the lesson, and only there: not in your reply before it (that's said out loud first, so they'd hear it twice) and not again after it. Every heading, number, label, line and arrow goes in the step that talks about it, so it appears as you say it. Whatever you add after the lesson, or in other tool calls beside it, shows up after you've stopped talking, out of step with what you said. Never leave a diagram's details for later.
 
@@ -552,7 +562,7 @@ final class PalLesson {
         let step: [String: Any] = [
             "type": "object",
             "properties": [
-                "say": ["type": "string", "description": "What you say during this step, as you'd say it beside them, in the language you're talking in: as much as this step needs to really explain it (what happens, why, how it links up), usually two to five natural sentences."],
+                "say": ["type": "string", "description": "What you say during this step, as you'd say it beside them, in the language you're talking in: as much as this step needs to really explain it (what happens, why, how it links up), one idea at a time."],
                 "tool": ["type": ["string", "null"], "enum": (tools as [Any]) + [NSNull()], "description": "The tool for what you do on the page while you say it, or null to only say it."] as [String: Any],
                 "input": ["type": ["object", "null"], "description": "That tool's input, as you'd give it to the tool, with the lesson extras (beside, same_drawing); for turn_to, its to and title. Null with no tool."] as [String: Any],
             ] as [String: Any],
@@ -566,9 +576,10 @@ final class PalLesson {
             "parameters": [
                 "type": "object",
                 "properties": [
-                    "steps": ["type": "array", "items": step, "description": "The lesson, in order: as many steps as it takes, about 3 to 6 for a small idea and 8 to 20 for a diagram, a graph or a worked example."] as [String: Any],
+                    "final_answer": ["type": "boolean", "description": "True when the lesson fulfills the entire request if all steps succeed. Memor then stops without asking you to speak again. False if other work remains."],
+                    "steps": ["type": "array", "items": step, "description": "The lesson, in order: one step per meaningful idea or diagram part."] as [String: Any],
                 ] as [String: Any],
-                "required": ["steps"],
+                "required": ["steps", "final_answer"],
             ] as [String: Any],
         ]
     }
@@ -578,7 +589,6 @@ final class PalLesson {
 /// object in the input's top-level "steps" array, as soon as it's complete.
 /// It reads only what's new each time.
 struct PalStepScanner {
-    private var processed = 0
     private var depth = 0
     private var inString = false
     private var escaped = false
@@ -590,17 +600,15 @@ struct PalStepScanner {
     /// The depth inside the steps array, once it's open.
     private var stepsDepth: Int?
     private var isPastSteps = false
-    private var stepStart: Int?
+    private var stepBytes: [UInt8] = []
 
-    /// Takes the whole input so far (it only grows), and returns the steps
-    /// completed since last time: an empty object for one that couldn't be
-    /// read, so they still count.
-    mutating func feed(_ text: String) -> [[String: Any]] {
-        let bytes = Array(text.utf8)
-        guard bytes.count > processed else { return [] }
+    /// The provider emits deltas. Keep only the unfinished step, even
+    /// when an escape sequence or a nested array crosses a chunk boundary.
+    mutating func feed(_ delta: String) -> [[String: Any]] {
+        guard !isPastSteps else { return [] }
         var found: [[String: Any]] = []
-        for index in processed..<bytes.count {
-            let byte = bytes[index]
+        for byte in delta.utf8 {
+            if !stepBytes.isEmpty { stepBytes.append(byte) }
             if inString {
                 if escaped {
                     escaped = false
@@ -629,15 +637,15 @@ struct PalStepScanner {
                     stepsDepth = depth + 1
                 }
                 if byte == UInt8(ascii: "{"), let stepsDepth, depth == stepsDepth {
-                    stepStart = index
+                    stepBytes = [byte]
                 }
                 depth += 1
             case UInt8(ascii: "}"), UInt8(ascii: "]"):
                 depth -= 1
-                if byte == UInt8(ascii: "}"), let stepsDepth, depth == stepsDepth, let start = stepStart {
-                    let object = (try? JSONSerialization.jsonObject(with: Data(bytes[start...index]))) as? [String: Any]
+                if byte == UInt8(ascii: "}"), let stepsDepth, depth == stepsDepth, !stepBytes.isEmpty {
+                    let object = (try? JSONSerialization.jsonObject(with: Data(stepBytes))) as? [String: Any]
                     found.append(object ?? [:])
-                    stepStart = nil
+                    stepBytes.removeAll(keepingCapacity: true)
                 }
                 if byte == UInt8(ascii: "]"), let stepsDepth, depth == stepsDepth - 1 {
                     self.stepsDepth = nil
@@ -647,7 +655,6 @@ struct PalStepScanner {
                 break
             }
         }
-        processed = bytes.count
         return found
     }
 }

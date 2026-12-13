@@ -15,6 +15,7 @@ final class PalRecentActions {
     }
 
     private var entries: [Entry] = []
+    private(set) var revision = 0
 
     /// Older than this, it's no longer "lately".
     private static let keepFor: TimeInterval = 3 * 60 * 60
@@ -24,6 +25,7 @@ final class PalRecentActions {
     private init() {}
 
     func record(_ text: String) {
+        revision &+= 1
         entries.append(Entry(date: .now, text: text))
         prune()
     }

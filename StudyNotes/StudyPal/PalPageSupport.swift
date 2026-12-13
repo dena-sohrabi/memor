@@ -608,45 +608,48 @@ struct PalClearance {
 /// A free spot on a page for something new: as close as it can to where
 /// it's wanted, on screen, covering nothing that's there.
 enum PalSpot {
-    /// The top-left corner for something of `size`. `taken` is everything
-    /// on the page; `preferred` where it would ideally go. `allowed`, when
-    /// given, says where things may go at all (on a notebook's paper sheets
-    /// in Pages mode). With `prefersScreen` off (a lesson going down the
-    /// page, which the view follows), a spot off screen is as good as one on it.
-    static func find(for size: CGSize, preferred: CGPoint, visible: CGRect, taken: [CGRect], below fallbackY: CGFloat, prefersScreen: Bool = true, allowed: ((CGRect) -> Bool)? = nil) -> CGPoint {
-        search(for: size, preferred: preferred, visible: visible, taken: taken, prefersScreen: prefersScreen, allowed: allowed)?.origin
-            ?? CGPoint(x: preferred.x, y: fallbackY + 40)
-    }
-
-    /// The clear spot `find` would pick, with how far it is from the
-    /// preferred one (more when it's off screen and the screen matters), or
-    /// nil when nothing's clear.
+    /// Search square rings in increasing distance. The cost is never
+    /// below the distance, so once even the nearest point on the next
+    /// ring costs more, the answer is final. Keep row-major ties.
     static func search(for size: CGSize, preferred: CGPoint, visible: CGRect, taken: [CGRect], prefersScreen: Bool = true, allowed: ((CGRect) -> Bool)? = nil) -> (origin: CGPoint, cost: CGFloat)? {
-        let blocked = taken.filter { !$0.isNull && !$0.isEmpty }.map { $0.insetBy(dx: -16, dy: -16) }
         let onScreen = visible.insetBy(dx: 12, dy: 12)
-        // Spots on a grid around the preferred one, up to a screen and a
-        // half away, cheapest first. Spots on screen win over closer ones off it.
-        let step = max(16, max(visible.width, visible.height) / 70)
-        let reach = Int((max(visible.width, visible.height) * 1.5 / step).rounded(.up))
-        var candidates: [(origin: CGPoint, cost: CGFloat)] = []
-        candidates.reserveCapacity((2 * reach + 1) * (2 * reach + 1))
-        for row in -reach...reach {
-            for column in -reach...reach {
-                let origin = CGPoint(x: preferred.x + CGFloat(column) * step, y: preferred.y + CGFloat(row) * step)
-                // Right of or below the preferred spot reads more naturally than above or left.
-                var cost = hypot(origin.x - preferred.x, origin.y - preferred.y)
-                if origin.x < preferred.x - 1 { cost *= 1.4 }
-                if origin.y < preferred.y - 1 { cost *= 1.2 }
-                if prefersScreen, !onScreen.contains(CGRect(origin: origin, size: size)) { cost += 1_500 }
-                candidates.append((origin, cost))
+        let ideal = CGRect(origin: preferred, size: size)
+        if (!prefersScreen || onScreen.contains(ideal)), allowed?(ideal) != false,
+           !taken.contains(where: { !$0.isEmpty && $0.insetBy(dx: -16, dy: -16).intersects(ideal) }) {
+            return (preferred, 0)
+        }
+        let blocked = taken.filter { !$0.isNull && !$0.isEmpty }.map { $0.insetBy(dx: -16, dy: -16) }
+        let span = max(visible.width, visible.height)
+        let step = max(16, span / 70)
+        let reach = Int((span * 1.5 / step).rounded(.up))
+        var best: (origin: CGPoint, cost: CGFloat)?
+        func consider(_ row: Int, _ column: Int) {
+            let origin = CGPoint(x: preferred.x + CGFloat(column) * step, y: preferred.y + CGFloat(row) * step)
+            let frame = CGRect(origin: origin, size: size)
+            var cost = hypot(origin.x - preferred.x, origin.y - preferred.y)
+            if origin.x < preferred.x - 1 { cost *= 1.4 }
+            if origin.y < preferred.y - 1 { cost *= 1.2 }
+            if prefersScreen, !onScreen.contains(frame) { cost += 1_500 }
+            if let best {
+                if cost > best.cost { return }
+                if cost == best.cost, (origin.y, origin.x) >= (best.origin.y, best.origin.x) { return }
+            }
+            guard allowed?(frame) != false, !blocked.contains(where: { $0.intersects(frame) }) else { return }
+            best = (origin, cost)
+        }
+        consider(0, 0)
+        for ring in 1..<(reach + 1) {
+            if let best, CGFloat(ring) * step > best.cost + 0.0001 { break }
+            for column in -ring...ring {
+                consider(-ring, column)
+                consider(ring, column)
+            }
+            for row in (1 - ring)..<ring {
+                consider(row, -ring)
+                consider(row, ring)
             }
         }
-        candidates.sort { $0.cost < $1.cost }
-        return candidates.first { candidate in
-            let frame = CGRect(origin: candidate.origin, size: size)
-            if let allowed, !allowed(frame) { return false }
-            return !blocked.contains { $0.intersects(frame) }
-        }
+        return best
     }
 
     /// Of some sizes for the same thing (writing wrapped wider or

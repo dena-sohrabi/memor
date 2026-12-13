@@ -200,7 +200,7 @@ struct SettingsView: View {
         if !chosen.mind.hasKey {
             text += " Add that key below" + (PalBrainModel.current.map { "; until then, \($0.title) does." } ?? ".")
         }
-        text += " Her voice and the pictures she draws use your OpenAI key either way. A change takes effect from her next talk (or tap New Topic in her card)."
+        text += " Her voice and the pictures she draws use your OpenAI key either way. Changing the model starts a new talk with your next message."
         return text
     }
 
@@ -428,7 +428,7 @@ private struct MemoryPage: View {
             Section {
                 Toggle("Remember Our Talks", isOn: $remembers)
             } footer: {
-                Text("She writes down what's worth remembering as you talk: about you and how you like her to be, which goes with every talk; about each notebook and PDF, which goes along only while it's open; and a line about each talk, which she looks up only when it helps. She also keeps the topics you study, each weak, learning or strong, from your talks and from looking back at the pages you studied on your own. It's kept in your iCloud, so it's the same on all your iPads. Swipe to delete anything.")
+                Text("She writes down what's worth remembering as you talk: about you and how you like her to be, with the most relevant notes included in each talk; about each notebook and PDF, which goes along only while it's open; and a line about each talk, which she looks up only when it helps. She also keeps the topics you study, each weak, learning or strong, from your talks and from looking back at the pages you studied on your own. It's kept in your iCloud, so it's the same on all your iPads. Swipe to delete anything.")
             }
 
             if store.isEmpty {

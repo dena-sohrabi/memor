@@ -17,8 +17,6 @@ struct PalSnapshot {
     var imageSize: CGSize
     /// Typed notes, and on a PDF the text of the page in view.
     var text: String
-    /// Text the student selected, if any.
-    var selection: String?
 }
 
 /// Something the student circled for the study pal.
@@ -96,6 +94,9 @@ protocol PalPage: AnyObject {
     /// Whether pictures can go on it (notebook pages and PDFs both take them).
     var canAddImages: Bool { get }
 
+    /// Selection can change without changing the page or its picture.
+    var palSelection: String? { get }
+    var palSnapshotArea: CGRect { get }
     /// What's on screen, and the page's text.
     func palSnapshot() -> PalSnapshot
     /// The text around where the student is (no pictures, so it's quick),

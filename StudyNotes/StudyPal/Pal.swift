@@ -170,6 +170,11 @@ final class Pal {
         }
         // A lesson's lines, one at a time, as she writes: said out loud in
         // Voice mode, said in the call in a call, and only shown in Chat.
+        brain.willSpeakLesson = { [weak self] in
+            guard let self else { return false }
+            return self.speaksReply || self.callReply != nil ||
+                (self.inFlight?.checkIn == true && self.isVoiceMode && self.speaker.isAvailable)
+        }
         brain.onLessonLine = { [weak self] line, voicedSoFar in
             guard let self else { return false }
             if let reply = self.callReply, self.call.isOn {

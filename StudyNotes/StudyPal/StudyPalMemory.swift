@@ -217,6 +217,8 @@ final class PalMemoryStore {
     }
 
     private(set) var memory: PalMemory
+    // In-flight writes may not put back memories the user just deleted.
+    private(set) var deletionRevision = 0
 
     private init() {
         let fromCloud = NSUbiquitousKeyValueStore.default.data(forKey: Self.cloudKey).flatMap(Self.decode)
@@ -258,6 +260,7 @@ final class PalMemoryStore {
     }
 
     func deleteTopic(_ id: PalMemory.Topic.ID) {
+        deletionRevision &+= 1
         memory.topics.removeAll { $0.id == id }
         save()
     }
@@ -265,7 +268,7 @@ final class PalMemoryStore {
     /// Adds topics, or changes them: one with the same name (and subject,
     /// when both have one) is the same topic. Returns a line on each.
     @discardableResult
-    func applyTopics(_ changes: [PalTopicChange], at date: Date = .now) -> [String] {
+    func applyTopics(_ changes: [PalTopicChange], at date: Date = .now, persist: Bool = true) -> [String] {
         guard PalMemoryStore.isOn else { return [] }
         var done: [String] = []
         for change in changes {
@@ -307,7 +310,7 @@ final class PalMemoryStore {
             memory.topics.sort { $0.updated < $1.updated }
             memory.topics.removeFirst(memory.topics.count - PalMemory.maxTopics)
         }
-        save()
+        if persist, !done.isEmpty { save() }
         return done
     }
 
@@ -343,21 +346,25 @@ final class PalMemoryStore {
     func item(_ id: UUID) -> PalMemory.Item? { memory.items[id] }
 
     func deleteNote(_ id: PalMemory.Note.ID) {
+        deletionRevision &+= 1
         memory.notes.removeAll { $0.id == id }
         save()
     }
 
     func deleteTalk(_ id: PalMemory.Talk.ID) {
+        deletionRevision &+= 1
         memory.talks.removeAll { $0.id == id }
         save()
     }
 
     func deleteItemNote(_ noteID: PalMemory.Item.Note.ID, from itemID: UUID) {
+        deletionRevision &+= 1
         memory.items[itemID]?.notes.removeAll { $0.id == noteID }
         save()
     }
 
     func forgetEverything() {
+        deletionRevision &+= 1
         memory = PalMemory()
         save()
     }
@@ -380,6 +387,7 @@ final class PalMemoryStore {
     func studied(_ itemID: UUID, title: String, at date: Date = .now) {
         guard PalMemoryStore.isOn else { return }
         var item = memory.items[itemID] ?? PalMemory.Item(title: title)
+        if item.title == title, let last = item.lastStudied, date.timeIntervalSince(last) < 60 { return }
         item.title = title
         item.lastStudied = date
         memory.items[itemID] = item
@@ -388,12 +396,16 @@ final class PalMemoryStore {
 
     /// Talks and notes that match what she's looking for, best first.
     func recall(_ query: String, limit: Int = 6) -> [String] {
-        let words = Set(query.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count > 2 })
+        guard Self.isOn else { return [] }
+        let words = PalMemorySearch.terms(query)
         func score(_ text: String) -> Int {
-            let lowered = text.lowercased()
-            return words.reduce(0) { $0 + (lowered.contains($1) ? 1 : 0) }
+            PalMemorySearch.score(text, words: words)
         }
         var found: [(score: Int, date: Date, text: String)] = []
+        for note in memory.notes where !words.isEmpty {
+            let points = score(note.text)
+            if points > 0 { found.append((points, note.date, "Student (\(note.kind.rawValue)): \(note.text)")) }
+        }
         for talk in memory.talks {
             let titles = talk.items.compactMap { memory.items[$0]?.title }.joined(separator: ", ")
             let text = talk.summary + (talk.followUp.isEmpty ? "" : " To pick up: \(talk.followUp)") + (titles.isEmpty ? "" : " (in \(titles))")
@@ -413,6 +425,8 @@ final class PalMemoryStore {
     /// Adds what she learned from a talk. A talk that's already remembered
     /// (one that went on) gets its summary replaced.
     func apply(_ update: PalMemoryUpdate, keys: PalMemoryKeys, talkID: UUID, at date: Date) {
+        guard Self.isOn else { return }
+        let original = memory
         let removed = Set(update.removed.compactMap { keys.notes[$0] })
         memory.notes.removeAll { removed.contains($0.id) }
         for change in update.updated {
@@ -440,7 +454,7 @@ final class PalMemoryStore {
             addItemNote(note.text, to: item.id, title: item.title, at: date)
         }
 
-        applyTopics(update.topics.compactMap { PalTopicChange(json: $0, items: { keys.items[$0] }) }, at: date)
+        applyTopics(update.topics.compactMap { PalTopicChange(json: $0, items: { keys.items[$0] }) }, at: date, persist: false)
 
         if !update.summary.isEmpty {
             let talk = PalMemory.Talk(id: talkID, date: date, summary: update.summary, followUp: update.followUp, items: keys.items.values.map { $0.id })
@@ -450,7 +464,7 @@ final class PalMemoryStore {
                 memory.talks.removeFirst(memory.talks.count - PalMemory.maxTalks)
             }
         }
-        save()
+        if original != memory { save() }
     }
 
     private func addItemNote(_ text: String, to itemID: UUID, title: String?, at date: Date) {
@@ -590,57 +604,89 @@ struct PalMemoryUpdate {
 /// with a quick model from the same company as her mind: Claude Haiku 5.5
 /// or GPT-6 Luna.
 @MainActor
-enum PalMemoryWriter {
+final class PalMemoryWriter {
     /// Durations and outcomes only, never what was said.
     static let log = Logger(subsystem: "com.denasohrabi.memor", category: "memory")
 
-    /// Remembers a talk in the background. Does nothing when remembering
-    /// is off or the student didn't say anything new. `items` are the
-    /// notebooks and PDFs it was about, by id, with their titles.
-    /// `alreadyRemembered`: how many of the lines were written down last
-    /// time (a talk that went on), so only what's new is added.
-    static func remember(_ lines: [PalLine], alreadyRemembered: Int = 0, talkID: UUID, items: [UUID: String], mind: PalMind) {
-        let alreadyRemembered = min(max(alreadyRemembered, 0), lines.count)
-        guard PalMemoryStore.isOn, mind.hasKey, lines[alreadyRemembered...].contains(where: \.isStudent) else { return }
-        let date = Date.now
-        let (input, keys) = request(for: lines, alreadyRemembered: alreadyRemembered, items: items, at: date)
+    // One writer per talk. Collapse overlapping close/background saves
+    // to the newest snapshot. A failed write leaves the cursor unchanged.
+    private struct Snapshot {
+        let lines: [PalLine]
+        let items: [UUID: String]
+        let revision: Int
+        let date: Date
+    }
+    private var pending: Snapshot?
+    private var running = false
+    private var savedLines = 0
+
+    func remember(_ lines: [PalLine], talkID: UUID, items: [UUID: String], mind: PalMind) {
+        guard PalMemoryStore.isOn, mind.hasKey, lines.count > savedLines else { return }
+        pending = Snapshot(lines: lines, items: items, revision: PalMemoryStore.shared.deletionRevision, date: .now)
+        guard !running else { return }
+        running = true
         Task {
-            let started = ContinuousClock.now
-            do {
-                let reply: String
-                switch mind {
-                case .claude:
-                    reply = try await askClaude(input)
-                case .openAI:
-                    reply = try await OpenAIClient.respond(body: [
-                        "model": OpenAIClient.choresModel,
-                        "instructions": prompt,
-                        "input": input,
-                        "reasoning": ["effort": "low"],
-                        "max_output_tokens": 4_000,
-                        "store": false,
-                    ], for: .memory)
+            defer { running = false }
+            while let snapshot = pending {
+                pending = nil
+                guard PalMemoryStore.isOn, PalMemoryStore.shared.deletionRevision == snapshot.revision,
+                      snapshot.lines.count > savedLines else { continue }
+                let fresh = snapshot.lines.dropFirst(savedLines)
+                let student = fresh.filter(\.isStudent)
+                if student.isEmpty || student.allSatisfy({ PalMemorySearch.isGreeting($0.text) }) {
+                    savedLines = snapshot.lines.count
+                    continue
                 }
-                guard let update = PalMemoryUpdate(reply: reply) else {
-                    log.error("The memory reply wasn't JSON.")
-                    return
+                if await Self.write(snapshot, from: savedLines, talkID: talkID, mind: mind) {
+                    savedLines = snapshot.lines.count
                 }
-                PalMemoryStore.shared.apply(update, keys: keys, talkID: talkID, at: date)
-                if !update.newName.isEmpty {
-                    UserDefaults.standard.set(update.newName, forKey: StudyPalCharacter.nameKey)
-                }
-                let elapsed = ContinuousClock.now - started
-                log.notice("Remembered a talk in \(elapsed.components.seconds, privacy: .public)s: \(update.added.count + update.addedItemNotes.count, privacy: .public) new, \(update.updated.count + update.updatedItemNotes.count, privacy: .public) changed")
-            } catch {
-                log.error("Couldn't remember a talk: \(error.localizedDescription, privacy: .public)")
             }
         }
+    }
+
+    private static func write(_ snapshot: Snapshot, from offset: Int, talkID: UUID, mind: PalMind) async -> Bool {
+        let date = snapshot.date
+        let previous = PalMemoryStore.shared.memory.talks.last { $0.id == talkID }
+        let (input, keys) = request(for: snapshot.lines, alreadyRemembered: offset, previous: previous,
+                                    items: snapshot.items, at: date)
+        let started = ContinuousClock.now
+        do {
+            let reply: String
+            switch mind {
+            case .claude:
+                reply = try await askClaude(input)
+            case .openAI:
+                reply = try await OpenAIClient.respond(body: [
+                    "model": OpenAIClient.choresModel,
+                    "instructions": prompt,
+                    "input": input,
+                    "reasoning": ["effort": "low"],
+                    "max_output_tokens": 4_000,
+                    "store": false,
+                ], for: .memory)
+            }
+            guard let update = PalMemoryUpdate(reply: reply) else {
+                log.error("The memory reply wasn't JSON.")
+                return false
+            }
+            guard PalMemoryStore.isOn, PalMemoryStore.shared.deletionRevision == snapshot.revision else { return false }
+            PalMemoryStore.shared.apply(update, keys: keys, talkID: talkID, at: date)
+            if !update.newName.isEmpty {
+                UserDefaults.standard.set(update.newName, forKey: StudyPalCharacter.nameKey)
+            }
+            let elapsed = ContinuousClock.now - started
+            log.notice("Remembered a talk in \(elapsed.components.seconds, privacy: .public)s: \(update.added.count + update.addedItemNotes.count, privacy: .public) new, \(update.updated.count + update.updatedItemNotes.count, privacy: .public) changed")
+            return true
+        } catch {
+            log.error("Couldn't remember a talk: \(error.localizedDescription, privacy: .public)")
+        }
+        return false
     }
 
     /// What she remembers now (each note with a short key the model can
     /// point at), the notebooks and PDFs the talk was about, and the talk,
     /// newest part kept if it's long.
-    private static func request(for lines: [PalLine], alreadyRemembered: Int, items: [UUID: String], at date: Date) -> (String, PalMemoryKeys) {
+    private static func request(for lines: [PalLine], alreadyRemembered: Int, previous: PalMemory.Talk?, items: [UUID: String], at date: Date) -> (String, PalMemoryKeys) {
         let store = PalMemoryStore.shared
         var keys = PalMemoryKeys()
         var remembered: [String] = []
@@ -668,11 +714,12 @@ enum PalMemoryWriter {
         let topics = store.topics.sorted { a, b in
             let (x, y) = (a.items.contains(where: inTalk.contains), b.items.contains(where: inTalk.contains))
             return x != y ? x : a.updated > b.updated
-        }.prefix(40)
+        }.prefix(16)
         let name = StudyPalCharacter.name ?? "The study pal"
         var talk: [String] = []
         var length = 0
         for (index, line) in lines.enumerated().reversed() {
+            if index < alreadyRemembered - 2 { break }
             let text = String(line.text.prefix(1_500))
             let entry = "\(line.isStudent ? "Student" : name): \(text)"
             length += entry.count
@@ -692,7 +739,10 @@ enum PalMemoryWriter {
             \(itemLines.isEmpty ? "(none: the student was in the library)" : itemLines.joined(separator: "\n"))
 
             Topics she's keeping track of:
-            \(topics.isEmpty ? "(none yet)" : store.describe(Array(topics)))
+            \(topics.isEmpty ? "(none yet)" : store.describe(Array(topics), withEvidence: false))
+
+            Previous summary and open question (update these using the new lines):
+            \(previous.map { $0.summary + " " + $0.followUp } ?? "(none)")
 
             The talk:
             \(talk.reversed().joined(separator: "\n"))
@@ -704,7 +754,7 @@ enum PalMemoryWriter {
         var reply = ""
         try await ClaudeClient.stream(body: [
             "model": ClaudeClient.choresModel,
-            "max_tokens": 8_000,
+            "max_tokens": 4_000,
             "output_config": ["effort": "low"],
             "system": prompt,
             "messages": [["role": "user", "content": input]],
