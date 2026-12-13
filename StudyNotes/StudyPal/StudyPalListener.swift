@@ -56,6 +56,9 @@ final class StudyPalListener {
     /// The words on your open pages and what you're studying.
     @ObservationIgnored var context: () -> SpeechContext = { SpeechContext() }
 
+    // Commit immediately, but deliver in speaking order even if the
+    // correction finishes first on its separate socket.
+    @ObservationIgnored private var delivery: Task<Void, Never>?
     @ObservationIgnored private var capture: SpeechCapture?
     @ObservationIgnored private var transcriber: PalTranscriber?
     /// Bumped each time listening starts or stops, so late events from an
@@ -236,9 +239,12 @@ final class StudyPalListener {
             return
         }
         transcribing += 1
-        Task {
+        let previous = delivery
+        delivery = Task {
             let result = await transcriber.finish()
+            await previous?.value
             transcribing -= 1
+            if transcribing == 0 { delivery = nil }
             if !isListening { transcript = "" }
             switch result {
             case .success(let text) where !text.isEmpty:
@@ -280,11 +286,7 @@ final class PalTranscriber {
     private var receiveTask: Task<Void, Never>?
     private var batch = Data()
     private var isCommitting = false
-    /// The audio `finish()` committed, as OpenAI names it.
-    private var committedItem: String?
-    /// What each piece of audio said, and their order.
-    private var transcripts: [String: String] = [:]
-    private var items: [String] = []
+    private var recording = PalRecordingTranscript()
     private var failure: String?
     private var isDone = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -355,13 +357,8 @@ final class PalTranscriber {
         if !isDone {
             await withCheckedContinuation { waiters.append($0) }
         }
-        let said = items.compactMap { transcripts[$0] }.joined(separator: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !said.isEmpty { return .success(said) }
-        let live = liveText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !live.isEmpty { return .success(live) }
         if let failure { return .failure(Failure(message: failure)) }
-        return .success("")
+        return .success(recording.final ?? "")
     }
 
     /// Drops it: nothing more is sent, and the connection closes.
@@ -385,20 +382,16 @@ final class PalTranscriber {
             onText?(liveText)
         case "conversation.item.input_audio_transcription.completed":
             guard let item = event["item_id"] as? String else { return }
-            transcripts[item] = event["transcript"] as? String ?? ""
+            recording.complete(item, text: event["transcript"] as? String ?? "")
             if let usage = event["usage"] as? [String: Any], usage["type"] as? String == "duration",
                let seconds = (usage["seconds"] as? NSNumber)?.doubleValue {
                 reportedSeconds = (reportedSeconds ?? 0) + seconds
             }
-            if !items.contains(item) { items.append(item) }
-            if item == committedItem { end(failing: nil) }
+            if recording.final != nil { end(failing: nil) }
         case "input_audio_buffer.committed":
             guard let item = event["item_id"] as? String else { return }
-            if !items.contains(item) { items.append(item) }
-            if isCommitting, committedItem == nil {
-                committedItem = item
-                if transcripts[item] != nil { end(failing: nil) }
-            }
+            recording.commit(item, final: isCommitting)
+            if recording.final != nil { end(failing: nil) }
         case "conversation.item.input_audio_transcription.failed":
             let error = event["error"] as? [String: Any]
             end(failing: error?["message"] as? String ?? "I couldn't make out what you said. Try again.")
@@ -442,19 +435,19 @@ struct SpeechContext {
 
 /// Words to expect when you talk, from the pages you have open, so the
 /// terms of your subject come out right ("xylan", not "Island"). Words the
-/// iPad's dictionary doesn't know come first: those are the ones that get
-/// misheard.
+/// iPad's dictionary doesn't know come after selected and technical terms.
 @MainActor
 enum SpeechVocabulary {
     static let limit = 100
 
-    static func hints(from text: String, name: String?) -> [String] {
+    static func hints(from text: String, name: String?, selection: String = "") -> [String] {
+        let selectedWords = PalSpeechTerms.words(in: String(selection.prefix(1_000)))
+        let priority = Set(selectedWords.map { $0.lowercased() })
         var found: [String: (word: String, count: Int)] = [:]
         var order: [String] = []
-        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: .byWords) { word, _, _, _ in
-            guard let word, (4...40).contains(word.count), word.allSatisfy(\.isLetter) else { return }
+        for word in selectedWords + PalSpeechTerms.words(in: text) {
             let key = word.lowercased()
-            guard !common.contains(key) else { return }
+            guard !common.contains(key) else { continue }
             if let seen = found[key] {
                 // "Xylan" at the start of a sentence, "xylan" elsewhere.
                 found[key] = (word == key ? key : seen.word, seen.count + 1)
@@ -468,11 +461,14 @@ enum SpeechVocabulary {
         let ranked = order.compactMap { found[$0] }
             .map { entry -> (word: String, score: Int) in
                 let length = (entry.word as NSString).length
-                let unknown = checker.rangeOfMisspelledWord(
+                let selected = priority.contains(entry.word.lowercased())
+                let technical = PalSpeechTerms.isTechnical(entry.word)
+                let unknown = !selected && !technical && checker.rangeOfMisspelledWord(
                     in: entry.word, range: NSRange(location: 0, length: length),
                     startingAt: 0, wrap: false, language: language
                 ).location != NSNotFound
-                return (entry.word, (unknown ? 1_000 : 0) + entry.count * 10 + min(length, 12))
+                let weight = selected ? 3_000 : technical ? 2_000 : unknown ? 1_000 : 0
+                return (entry.word, weight + min(90, entry.count) * 10 + min(length, 12))
             }
             .sorted { $0.score > $1.score }
         var hints: [String] = []
@@ -490,7 +486,7 @@ enum SpeechVocabulary {
     static func prompt(name: String?, studying titles: [String]) -> String {
         let pal = name.map { "their study pal, \($0)" } ?? "their study pal"
         let subject = titles.isEmpty ? "" : " They're studying: " + titles.prefix(4).joined(separator: "; ") + "."
-        return "A student talking to \(pal) about their notes: short questions and requests, often with terms from their subject.\(subject)"
+        return "A student talking to \(pal) about their notes: questions, explanations and self-corrections, sometimes mixing Persian and English. Preserve negations, technical terms, numbers, units and answer choices.\(subject)"
     }
 
     /// Everyday words that are never misheard, so they don't take a place.

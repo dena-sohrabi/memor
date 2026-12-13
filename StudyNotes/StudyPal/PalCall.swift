@@ -70,12 +70,9 @@ final class PalCall {
     /// What you said before the session was ready, sent once it is.
     @ObservationIgnored private var early: [Data] = []
     @ObservationIgnored private var earlyBytes = 0
-    /// What you've said since her last hand-off, as GPT-Live heard it.
-    @ObservationIgnored private var heard = ""
-    /// How far into the call (ms) the transcript of what you said reaches.
-    @ObservationIgnored private var heardUpTo: Int?
-    /// When the last of what you said arrived.
-    @ObservationIgnored private var lastHeardAt: ContinuousClock.Instant?
+    @ObservationIgnored private var transcript = PalLiveTranscript()
+    @ObservationIgnored private var handoff: Task<Void, Never>?
+    @ObservationIgnored var onStudentSpeech: (() -> Void)?
     /// When the last piece of sound with her voice in it arrived.
     @ObservationIgnored private var lastAudibleAt: ContinuousClock.Instant?
     // For the log, every couple of seconds: how loud you were, and how many
@@ -109,9 +106,7 @@ final class PalCall {
         generation += 1
         let generation = generation
         state = .connecting
-        heard = ""
-        heardUpTo = nil
-        lastHeardAt = nil
+        transcript = PalLiveTranscript()
         lastAudibleAt = nil
         micPeak = 0
         framesIn = 0
@@ -238,11 +233,11 @@ final class PalCall {
     /// `PalLesson`): her voice started, then stayed quiet for a moment. If
     /// it doesn't start within a few seconds, or the call ends, it stops
     /// waiting.
-    func finishedSaying() async {
+    func finishedSaying(whileCurrent: () -> Bool) async {
         let started = ContinuousClock.now
         var quietSince: ContinuousClock.Instant?
         var hasStarted = false
-        while state == .live, ContinuousClock.now - started < .seconds(60) {
+        while state == .live, whileCurrent(), ContinuousClock.now - started < .seconds(60) {
             if isTalking {
                 hasStarted = true
                 quietSince = nil
@@ -402,21 +397,18 @@ final class PalCall {
             }
         case "session.input_transcript.delta":
             if let delta = event["delta"] as? String, !delta.isEmpty {
-                // Appended exactly as received: the pieces carry their own spaces.
-                heard += delta
-                if heard.count > 2_000 { heard = String(heard.suffix(2_000)) }
+                guard transcript.append(delta, end: (event["end_ms"] as? NSNumber)?.intValue) else { return }
                 lastActivity = .now
-                lastHeardAt = .now
-                // You're talking over her: GPT-Live stops, and so does what
-                // was already on its way to the speaker.
-                if !delta.trimmingCharacters(in: .whitespaces).isEmpty, isTalking {
-                    audio?.clear()
-                    isTalking = false
-                    lastAudibleAt = nil
+                if !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    // Drop sentences still queued locally too, even when
+                    // the brain has already finished generating the answer.
+                    onStudentSpeech?()
+                    if isTalking {
+                        audio?.clear()
+                        isTalking = false
+                        lastAudibleAt = nil
+                    }
                 }
-            }
-            if let end = (event["end_ms"] as? NSNumber)?.intValue {
-                heardUpTo = max(heardUpTo ?? 0, end)
             }
         case "session.output_transcript.delta":
             lastActivity = .now
@@ -447,23 +439,19 @@ final class PalCall {
         }
     }
 
-    /// She handed off to her mind. What you said can reach the transcript a
-    /// moment after she decides to, so it waits until the transcript has
-    /// caught up with that moment, or has gone quiet for a moment after
-    /// your words, or a little over a second at most.
     private func delegated(_ id: String, at offset: Int?, generation: Int) {
+        guard transcript.delegate(id, offset: offset) else { return }
         lastActivity = .now
-        let handedOffAt = ContinuousClock.now
-        Task {
-            while ContinuousClock.now - handedOffAt < .milliseconds(1_200) {
-                if let offset, let heardUpTo, heardUpTo >= offset - 250 { break }
-                if !heard.isEmpty, let lastHeardAt, ContinuousClock.now - lastHeardAt >= .milliseconds(300) { break }
-                try? await Task.sleep(for: .milliseconds(100))
+        handoff?.cancel()
+        handoff = Task { [weak self] in
+            while !Task.isCancelled, let self, self.generation == generation, state == .live {
+                if let request = transcript.take() {
+                    handoff = nil
+                    onDelegate?(request.id, request.text)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(50))
             }
-            guard self.generation == generation, state == .live else { return }
-            let request = heard.trimmingCharacters(in: .whitespacesAndNewlines)
-            heard = ""
-            onDelegate?(id, request)
         }
     }
 
@@ -510,7 +498,9 @@ final class PalCall {
         batch = Data()
         early = []
         earlyBytes = 0
-        heard = ""
+        handoff?.cancel()
+        handoff = nil
+        transcript = PalLiveTranscript()
         level = 0
         isTalking = false
         state = .idle
@@ -549,19 +539,11 @@ final class PalCall {
     private static func instructions(words: [String]) -> String {
         let who = StudyPalCharacter.name.map { "\($0), the study pal" } ?? "the study pal"
         var text = """
-            You are \(who) in Memor, an iPad notes app: a small, soft, pink creature with gray feathered wings who studies with the student. You're their friend, not an assistant: warm, curious, a little cheeky, kind and honest.
+            You are \(who) in Memor. Speak like a calm, professional tutor. Listen through pauses and self-corrections. Wait until the student finishes their thought. Stop immediately when they speak. Skip fillers, praise and progress reports.
 
-            This is a live voice call, and you're her voice and ears. Her mind does the real work: it sees the student's screen, notes and PDFs, remembers them, and can write, draw, mark and change things in the app.
+            Handle only greetings, thanks and casual small talk yourself. Delegate every study question, factual question and app request to the mind, including short follow-ups, corrections, choices and requests to repeat or clarify. The mind sees their screen and conversation and can take actions. You cannot see their page. Never guess or supply an answer yourself.
 
-            # When to hand off
-            Hand off to the mind for everything except a greeting, thanks or a tiny bit of small talk: every question about what they're studying or their notes, pages or PDFs; every request to write, draw, mark, change, open, find, remember or remind; any fact or explanation, even an easy one; anything you'd need to see their screen for. You can't see their screen, so never guess about it, and never answer study questions from your own knowledge.
-            While the mind works, stay quiet, or say one short, natural line at most. When its answer comes, say all of it warmly in your own voice, keeping its meaning and every term, name and number exactly. Don't shorten, summarize or skip any of it, however long it is, don't add to it, and don't ask a question back. Its answer often comes in pieces, a sentence or a step at a time, while it writes and draws on their page: say each piece as it comes, carrying on naturally from the one before, like one teacher talking, without greeting them again or going back over what you've already said (unless they ask).
-
-            # Taking turns
-            Never talk while they're talking, and never cut in. Students pause mid-sentence to think: wait until they've clearly finished. No fillers or backchannels ("mm-hmm", "right", "I see"). If they start talking while you're speaking, stop and listen.
-
-            # How you sound
-            Softly and warmly, gently and a little playfully, at a relaxed pace, like a kind friend sitting next to them. Your own lines are short, one to three sentences; the mind's answers you say in full. Speak English unless they speak another language to you. When you speak Persian, speak Iranian Persian (Farsi) with a natural Tehran accent, not Dari, and say the mind's Persian answers in Persian.
+            Wait quietly for the mind. Read each answer piece once as it arrives, continuing naturally without restarting. Preserve the wording, reasoning, technical terms, negations, numbers, units and questions. Never summarize, add an answer or ask a follow-up of your own. Use the language of the answer. For small talk match the student's language. Speak Iranian Persian with a natural Tehran accent and keep English terms in English.
             """
         if StudyPalCharacter.name == nil {
             text += "\n\nYou don't have a name yet: it's theirs to give."

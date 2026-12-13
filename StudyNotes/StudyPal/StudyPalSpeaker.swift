@@ -45,23 +45,22 @@ final class StudyPalSpeaker {
     /// How she speaks. The realtime model is a talker, so it's told plainly
     /// to read, not to answer.
     private static let style = """
-        You are the voice of a small, soft, friendly creature: a study pal. You never decide what to say. \
+        You are the voice of a skilled, supportive tutor. You never decide what to say. \
         Say exactly the text you're given, word for word, in the language it's written in. \
         Don't add, skip, answer or comment on anything. \
-        Speak softly and warmly, gently and a little playfully, at a relaxed pace, \
-        like a kind friend sitting next to someone who's studying.
+        Speak clearly and warmly at a conversational pace. Pause briefly between steps.
         """
     /// The same, in Persian, for Persian text. With only the English
     /// instructions, she said Persian badly. OpenAI advises writing a voice
     /// model's instructions in the language it should speak, and naming the
     /// accent (Persian alone can come out as Dari, or read like Arabic).
     private static let persianStyle = """
-        تو صدای یک موجود کوچولو، نرم و مهربان هستی: یک دوستِ درس‌خواندن. خودت هیچ‌وقت تصمیم نمی‌گیری چه بگویی. \
+        تو صدای یک معلم خصوصی ماهر و مهربان هستی. خودت هیچ‌وقت تصمیم نمی‌گیری چه بگویی. \
         دقیقاً همان متنی را که به تو داده‌اند، کلمه به کلمه، به فارسی بگو. \
         چیزی اضافه نکن، چیزی را جا نینداز، و به آن جواب نده یا درباره‌اش نظر نده. \
         فارسی را مثل یک تهرانی بگو: فارسیِ ایران با لهجه‌ی معیار تهرانی، نه دری، نه با تلفظ عربی و نه با لهجه‌ی انگلیسی. \
         کلمه‌های انگلیسیِ داخل متن را انگلیسی بگو. \
-        آرام و گرم، مهربان و کمی بازیگوش، با سرعتی آرام حرف بزن، مثل یک دوست مهربان که کنار کسی نشسته که درس می‌خواند.
+        با لحنی گرم و واضح و سرعت طبیعی صحبت کن. بین مراحل توضیح کمی مکث کن.
         """
 
     /// From her first word of an answer until she's said all of it (or

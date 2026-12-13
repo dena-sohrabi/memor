@@ -15,7 +15,9 @@ enum PalEffortJudge {
         let words = Set(request.split { !$0.isLetter }.map(String.init))
         if !words.isDisjoint(with: ["solve", "prove", "derive", "calculate", "debug", "mcq", "اثبات", "محاسبه"])
             || ["step by step", "step-by-step", "check my work", "where did i go wrong", "still don't understand",
-                "still don't get", "study plan", "think carefully", "in depth", "حل کن", "قدم به قدم",
+                "still don't get", "why can't it be", "why isn't it", "why not option", "why is that wrong",
+                "why is this wrong", "are you sure", "that doesn't make sense", "check your answer",
+                "چرا گزینه", "مطمئنی", "جوابت اشتباه", "study plan", "think carefully", "in depth", "حل کن", "قدم به قدم",
                 "اشتباه کردم", "هنوز نفهمیدم", "برنامه درسی"].contains(where: request.contains) {
             return (hard, "reasoning")
         }

@@ -318,6 +318,7 @@ final class PalBrain {
     /// The turn that's running. A turn whose id is no longer this one
     /// (stopped, or a new topic) leaves everything alone.
     @ObservationIgnored private var turnID = UUID()
+    @ObservationIgnored private var keepInterruptedQuestion = false
     @ObservationIgnored private var pendingRetry: Retry?
     @ObservationIgnored private var choiceAnswer: CheckedContinuation<String, Never>?
     /// For a check-in that's running: how many page changes she'd made
@@ -406,6 +407,7 @@ final class PalBrain {
         let verdict = PalEffortJudge.effort(for: text, circled: circle != nil, checkIn: checkIn, note: note)
         messages.append(Message(role: .pal, text: "", wasSpoken: spoken, isCheckIn: checkIn))
         let replyID = messages[messages.count - 1].id
+        keepInterruptedQuestion = false
         isWorking = true
         isCheckingIn = checkIn
         checkInStart = checkIn ? (pageChanges: pageChanges, lastMessageAt: lastMessageBefore) : nil
@@ -435,7 +437,8 @@ final class PalBrain {
 
     /// Stops her answer. A lesson stops after the step it's on, and what
     /// she's writing goes on the page at once.
-    func cancel() {
+    func cancel(keepingQuestion: Bool = false) {
+        keepInterruptedQuestion = keepingQuestion && !isCheckingIn
         resolveChoice("They stopped you before choosing.")
         for lesson in lessons.values { lesson.stop() }
         PalHand.shared.finishAll()
@@ -824,8 +827,9 @@ final class PalBrain {
             var outputs: [(call: Call, outcome: PalTools.Outcome)] = []
             for call in round.calls {
                 if Task.isCancelled {
-                    stop(replyID: replyID, settled: settled, historyCount: historyCount, before: before)
-                    return
+                    // Pair every call with a result, preserving edits already made.
+                    outputs.append((call, .text("Skipped after interruption.", isError: true)))
+                    continue
                 }
                 status = PalTools.status(for: call.name)
                 let began = Date.now
@@ -1579,10 +1583,16 @@ final class PalBrain {
     /// and any tools she'd run), and what she'd said so far stays on screen.
     private func stop(replyID: Message.ID, settled: Int, historyCount: Int, before: Talk) {
         endLessons()
-        if history.count > settled { history.removeSubrange(settled...) }
-        if settled == historyCount {
-            // Nothing she did is kept: your message goes too.
-            if history.count > historyCount { history.removeSubrange(historyCount...) }
+        // A follow-up can be just "the second peak". Retain its referent,
+        // including the original picture, without replaying it as a command.
+        let keep = keepInterruptedQuestion ? max(settled, historyCount + 1) : settled
+        if history.count > keep { history.removeSubrange(keep...) }
+        if keepInterruptedQuestion {
+            let partial = settled == historyCount ? replyParts.shownReply : replyParts.text
+            let note = "[Interrupted by the student. Use this exchange as context. Follow their next message and do not repeat completed actions.]"
+            let content = partial.isEmpty ? note : String(partial.suffix(2_000)) + "\n" + note
+            history.append(["role": "assistant", "content": content])
+        } else if settled == historyCount {
             talk.seen = before.seen
             talk.recentRevision = before.recentRevision
             talk.briefed = before.briefed

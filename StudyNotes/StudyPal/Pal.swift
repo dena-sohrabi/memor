@@ -206,11 +206,12 @@ final class Pal {
             let titles = pages.map(\.palItemTitle).filter { seen.insert($0).inserted }
             let name = StudyPalCharacter.name
             return SpeechContext(
-                keywords: SpeechVocabulary.hints(from: text, name: name),
+                keywords: SpeechVocabulary.hints(from: text, name: name, selection: PalWorkspace.shared.focusedPage?.palSelection ?? ""),
                 prompt: SpeechVocabulary.prompt(name: name, studying: titles)
             )
         }
         call.context = listener.context
+        call.onStudentSpeech = { [weak self] in self?.dropQueuedSpeech() }
         call.onDelegate = { [weak self] id, request in
             self?.answerInCall(id, request: request)
         }
@@ -253,22 +254,18 @@ final class Pal {
             return
         }
         if brain.isWorking {
-            // Two messages while she's answering go together, answering
-            // the later hand-off. In a call, so does the one she's on:
-            // you paused, she handed it off, and you went on ("explain
-            // this graph" … "the second peak"), so the new hand-off is
-            // the rest of the same thought.
-            let earlier = queued ?? (message.delegation != nil && inFlight?.delegation != nil ? inFlight : nil)
-            if let earlier {
+            // An interrupted question stays in history as a separate turn.
+            // Only combine fragments still waiting to be sent.
+            if let earlier = queued, !earlier.note {
                 message = Outgoing(
                     text: [earlier.text, message.text].filter { !$0.isEmpty }.joined(separator: "\n"),
                     spoken: earlier.spoken || message.spoken,
-                    circle: earlier.circle ?? message.circle,
+                    circle: message.circle ?? earlier.circle,
                     delegation: message.delegation ?? earlier.delegation
                 )
             }
             queued = message
-            interrupt()
+            interrupt(keepingQuestion: true)
         } else {
             deliver(message)
         }
@@ -334,14 +331,19 @@ final class Pal {
 
     /// Stops her: her answer and her voice. In a call, the stopped answer
     /// goes nowhere (a newer hand-off gets the next one).
-    func interrupt() {
+    func interrupt() { interrupt(keepingQuestion: false) }
+
+    private func interrupt(keepingQuestion: Bool) {
         speaksReply = false
         callReply = nil
-        // What the call hadn't said yet of the stopped answer isn't said.
+        dropQueuedSpeech()
+        speaker.stop()
+        brain.cancel(keepingQuestion: keepingQuestion)
+    }
+
+    private func dropQueuedSpeech() {
         callVoiceGeneration += 1
         callVoice = nil
-        speaker.stop()
-        brain.cancel()
     }
 
     // MARK: Checking in
@@ -389,11 +391,13 @@ final class Pal {
         }
         hush()
         listener.cancel()
+        dropQueuedSpeech()
         call.start()
     }
 
     /// You tapped her again, or switched to Chat: she hangs up.
     func endCall() {
+        dropQueuedSpeech()
         call.end()
     }
 
@@ -414,6 +418,7 @@ final class Pal {
             brain.answerChoice(saying: request)
             return
         }
+        dropQueuedSpeech()
         send(request, spoken: true, delegation: id)
     }
 
@@ -450,7 +455,7 @@ final class Pal {
             case .delegation(let id): self.call.answer(text, for: id)
             case .say: self.call.say(text)
             }
-            await self.call.finishedSaying()
+            await self.call.finishedSaying { self.callVoiceGeneration == generation }
         }
         callVoice = piece
         return piece
