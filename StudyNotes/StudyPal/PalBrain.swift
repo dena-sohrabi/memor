@@ -69,8 +69,10 @@ struct PalBrainModel: Identifiable, Hashable, Sendable {
     static let haiku = PalBrainModel(id: "claude-haiku-5-5", title: "Claude Haiku 5.5", mind: .claude,
                                      blurb: "The quickest and cheapest Claude. Best for simple help.",
                                      hasServerFallback: false, hasFilteringWebTools: false)
-    static let astra = PalBrainModel(id: "gpt-6.2-astra", title: "GPT-6.2 Astra", mind: .openAI,
-                                     blurb: "OpenAI's most capable model, at four times Sol's price.")
+    static let astra63 = PalBrainModel(id: "gpt-6.3-astra", title: "GPT-6.3 Astra", mind: .openAI,
+                                       blurb: "OpenAI's flagship for complex reasoning and research.")
+    static let astra62 = PalBrainModel(id: "gpt-6.2-astra", title: "GPT-6.2 Astra", mind: .openAI,
+                                       blurb: "The previous Astra, at four times Sol's price.")
     static let sol = PalBrainModel(id: "gpt-6.2-sol", title: "GPT-6.2 Sol", mind: .openAI,
                                    blurb: "OpenAI's go-to for agents: reads pages and handwriting, uses tools well.")
     static let terra = PalBrainModel(id: "gpt-6.1-terra", title: "GPT-6.1 Terra", mind: .openAI,
@@ -78,7 +80,7 @@ struct PalBrainModel: Identifiable, Hashable, Sendable {
     static let luna = PalBrainModel(id: "gpt-6-luna", title: "GPT-6 Luna", mind: .openAI,
                                     blurb: "The quickest and cheapest GPT. Best for simple help.")
 
-    static let all: [PalBrainModel] = [fable, opus, sonnet, haiku, astra, sol, terra, luna]
+    static let all: [PalBrainModel] = [fable, opus, sonnet, haiku, astra63, astra62, sol, terra, luna]
 
     static func model(_ id: String) -> PalBrainModel? {
         all.first { $0.id == id }

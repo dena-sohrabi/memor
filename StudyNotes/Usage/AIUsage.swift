@@ -58,8 +58,7 @@ struct AIPrice: Sendable {
     var input: Double
     /// Input tokens read from the cache.
     var cachedInput: Double
-    /// Input tokens written to the cache (Claude's 5-minute cache costs
-    /// 1.25× input; OpenAI has no write premium, so it's the input price).
+    /// Input tokens written to the cache at the modeled retention period.
     var cacheWrite: Double
     var output: Double
     /// Prompts longer than this many tokens are billed at `long`.
@@ -79,9 +78,7 @@ struct AIPrice: Sendable {
         AIPrice(input: input, cachedInput: cachedInput, cacheWrite: input * 1.25, output: output)
     }
 
-    /// GPT: long prompts (over 272K tokens) cost more for their input. The
-    /// page lists only the input rate, so cached input is assumed to double
-    /// with it and output to stay the same.
+    /// GPT models with higher long-context input rates and unchanged output rates.
     static func gpt(input: Double, cachedInput: Double, output: Double, longInput: Double) -> AIPrice {
         let factor = longInput / input
         return AIPrice(
@@ -117,6 +114,12 @@ enum AIPricing {
             long: .init(input: 0.50, cachedInput: 0.05, cacheWrite: 0.625, output: 2.50)
         ),
         // OpenAI
+        // GPT-6.3 Astra, with 30-minute cache writes. Checked 2026-12-13.
+        "gpt-6.3-astra": AIPrice(
+            input: 8, cachedInput: 0.40, cacheWrite: 10, output: 40,
+            longAbove: 272_000,
+            long: .init(input: 16, cachedInput: 0.80, cacheWrite: 20, output: 60)
+        ),
         "gpt-6.2-astra": .gpt(input: 8, cachedInput: 0.40, output: 40, longInput: 16),
         "gpt-6.2-sol": .gpt(input: 2, cachedInput: 0.10, output: 10, longInput: 4),
         "gpt-6.1-terra": .gpt(input: 1, cachedInput: 0.05, output: 5, longInput: 2),
