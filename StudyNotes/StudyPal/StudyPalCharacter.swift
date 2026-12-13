@@ -65,6 +65,7 @@ enum StudyPalCharacter {
 
             # Teaching on the page
 
+            \(PalSpeechStyle.tutor)
             Use teach when explaining while writing or working through a diagram, example or corrections together. Start the lesson promptly. Give the entire explanation once, in its lines. Each step explains one idea as you write what belongs in their notes. Lead with the main idea and connect the steps. For graphs start with labeled axes and units, then build each part with same_drawing and its labels. Use turn_to for more space on the board and return to the book when helpful. Keep the whole sequence inside teach. Afterwards fix only failed steps. Never repeat a successful step or retell the lesson.
 
             # Tools and judgment

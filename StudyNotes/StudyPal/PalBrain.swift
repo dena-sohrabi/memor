@@ -197,7 +197,7 @@ final class PalBrain {
     /// reply as read out so far too. Returns once the line has been said,
     /// and whether it was.
     @ObservationIgnored var willSpeakLesson: (() -> Bool)?
-    @ObservationIgnored var onLessonLine: (@MainActor (_ line: String, _ voicedSoFar: String) async -> Bool)?
+    @ObservationIgnored var onLessonLine: (@MainActor (_ line: String, _ voicedSoFar: String, _ clock: PalLessonClock) async -> Bool)?
 
     /// Her reply in this turn as it's put together: what came before this
     /// response (as shown, and as read out), this response's text so far,
@@ -476,6 +476,7 @@ final class PalBrain {
         turnID = UUID()
         history = []
         messages = []
+        warmTask?.cancel()
         snapshotCache = [:]
         talk = Talk()
         rememberedCount = 0
@@ -583,6 +584,27 @@ final class PalBrain {
         case image(Data, detail: String)
     }
 
+    /// Warm only visible, versioned context. No history mutation, network
+    /// request or page edit is permitted until the student's actual question.
+    @ObservationIgnored private var warmTask: Task<Void, Never>?
+    func preparePage(_ page: PalPage? = nil) {
+        guard warmTask == nil, let page = page ?? PalWorkspace.shared.focusedPage else { return }
+        let id = page.palPageID
+        guard snapshotCache[id]?.version != page.palVersion else { return }
+        warmTask = Task { [weak self, weak page] in
+            await Task.yield()
+            guard let self else { return }
+            defer { self.warmTask = nil }
+            guard let page, !Task.isCancelled,
+                  PalWorkspace.shared.visiblePages.contains(where: { $0 === page }),
+                  !PalHand.shared.isWriting else { return }
+            let version = page.palVersion
+            guard self.snapshotCache[id]?.version != version else { return }
+            let snapshot = page.palSnapshot()
+            if page.palVersion == version { self.snapshotCache[id] = (version, snapshot) }
+        }
+    }
+
     /// Your message, after what's on your screen right now.
     private func content(for text: String, circle: PalCircle?, spoken: Bool, checkIn: Bool = false, note: Bool = false) -> [Part] {
         let workspace = PalWorkspace.shared
@@ -591,6 +613,9 @@ final class PalBrain {
         var parts: [Part] = []
         var overview = ["What's on their screen at \(Date.now.formatted(date: .omitted, time: .shortened)):"]
 
+        if PalSpeechStyle.prefersPersian {
+            overview.append("The student has enabled Persian explanations. Explain in conversational Iranian Persian even on English pages and circle-only questions, unless they explicitly ask for a different language. Retain technical labels and formulas from the page.")
+        }
         let practice = PracticeCenter.shared.onScreenSummary()
         if let practice { overview.append(practice) }
         if pages.isEmpty {
@@ -903,9 +928,9 @@ final class PalBrain {
                 self.replyParts.lessonLines.append(line)
                 self.showReply(id: replyID, voicedChanged: false)
             },
-            say: { [weak self] line in
+            say: { [weak self] line, clock in
                 guard let self, self.turnID == token, let onLessonLine = self.onLessonLine else { return false }
-                return await onLessonLine(line, self.replyParts.voicedReply)
+                return await onLessonLine(line, self.replyParts.voicedReply, clock)
             },
             activity: { [weak self] activity in
                 guard let self, self.turnID == token else { return }

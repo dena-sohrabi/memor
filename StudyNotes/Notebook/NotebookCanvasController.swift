@@ -1391,6 +1391,8 @@ extension NotebookCanvasController: PalPage {
         return ("Marked it.", false)
     }
 
+    func palMotionCanvas(pageIndex: Int?) -> PKCanvasView? { canvasView }
+
     func palDraw(_ strokes: [String], labels: [PalInk.SketchLabel], at origin: CGPoint?, size: CGSize, color: UIColor?, penWidth: CGFloat?, in place: PalPlace) -> (result: String, isError: Bool) {
         let style = PalInkReading.style(of: canvasView.drawing, fallbackHeight: 20 / max(canvasView.zoomScale, 0.05))
         let area = CGSize(width: size.width + 8, height: size.height + 8)

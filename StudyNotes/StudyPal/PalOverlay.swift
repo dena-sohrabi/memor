@@ -329,7 +329,7 @@ struct PalOverlay: View {
         if let error = brain.errorText {
             return brain.canRetry ? Problem(text: error, actionTitle: "Try Again", action: { pal.retry() }) : Problem(text: error)
         }
-        if pal.hasKey, !pal.speaker.isAvailable {
+        if pal.hasKey, !pal.hasLiveCalls, !pal.speaker.isAvailable {
             // Otherwise she'd answer in silence, with nothing to read.
             return Problem(
                 text: "I can't talk out loud: my voice needs an OpenAI key, and it has to be turned on in Settings. Switch to Chat to read my answers.",

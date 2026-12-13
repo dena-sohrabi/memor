@@ -153,3 +153,54 @@ for i in 0..<100 {
     precondition(match?.origin == reference(size, target, page, taken, screen))
 }
 print("100 placement comparisons passed, including full pages")
+
+do {
+    let line = "شتاب توپ −۹٫۸ m/s² و زمان ۲ s است."
+    let spoken = PalSpeechStyle.spoken(line)
+    precondition(spoken.contains("منفی ۹٫۸ متر بر مجذور ثانیه") && spoken.contains("۲ ثانیه"))
+    precondition(PalSpeechStyle.spoken("پس ۲۰ − ۵ = ۱۵").contains("۲۰ منهای ۵"))
+    precondition(PalSpeechStyle.spoken("داریم 20 = 5 × t²").contains("ضرب در تی به توان دو"))
+    let english = "In this example, what is the Persian word سرعت in English?"
+    precondition(!PalSpeechStyle.isPersian(english))
+    precondition(PalSpeechStyle.spoken("a = 10 m/s²") == "a = 10 m/s²")
+    var scanner = PalStepScanner()
+    let json = #"{"steps":[{"say":"حرکت توپ","tool":"animate","input":{"path":[0,0,50,100,100,0]}}]}"#
+    let steps = json.flatMap { scanner.feed(String($0)) }
+    precondition(steps.count == 1 && steps.first?["say"] as? String == "حرکت توپ")
+    let input = steps[0]["input"] as! [String:Any]
+    let arc = PalMotionPath(points: input["path"] as! [Double])!
+    precondition(arc.sample(0.5).point == CGPoint(x: 50, y: 50))
+    precondition(arc.sample(0.5).angle == 0 && arc.sample(1.5).point == arc.c)
+    precondition(PalMotionPath(points: [0,0,.nan,10]) == nil)
+    precondition(PalMotionPath(points: [1,2]) == nil)
+    let clock = PalLessonClock()
+    clock.enqueue(48000)
+    precondition(clock.seconds == 0 && clock.total == nil)
+    clock.played(12000)
+    clock.seal()
+    precondition(clock.seconds == 0.5 && clock.total == 2 && !clock.isFinished)
+    precondition(clock.hasPendingVoice)
+    clock.played(36000)
+    clock.finish()
+    precondition(clock.isFinished && !clock.hasPendingVoice)
+    let live = PalLessonClock()
+    live.enqueue(2400, audible: false)
+    live.enqueue(2400)
+    live.enqueue(2400, audible: false)
+    live.played(2400)
+    precondition(live.hasPendingVoice)
+    live.played(2400)
+    precondition(!live.hasPendingVoice)
+    precondition(PalLessonClock.count([("یک", false),("دو",true)]) == 1)
+    precondition(PalLessonClock.count([("یک", false),("",false)]) == 1)
+    precondition(PalLessonClock.count(Array(repeating: ("یک",false), count: 5)) == 3)
+    precondition(PalLessonClock.count([("next",false),(String(repeating:"word ", count:29),false)]) == 1)
+    var converter = PalResampler()
+    let pcm = Data(repeating: 0, count: 48000)
+    var result = [Float]()
+    for i in stride(from: 0, to: pcm.count, by: 514) {
+        result += converter.convert(pcm.subdata(in: i..<min(i+514,pcm.count)), rate: 16000)
+    }
+    precondition(result.count == 16000 && result.allSatisfy { $0 == 0 })
+}
+print("Persian speech, streamed steps, motion paths, playback timing, grouping and PCM conversion passed")

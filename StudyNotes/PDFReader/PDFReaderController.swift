@@ -1602,6 +1602,8 @@ extension PDFReaderController: PalPage {
         return ("Marked \(what) on page \(index + 1), whose print is at x \(Int(all.minX)), y \(Int(all.minY)), width \(Int(all.width.rounded())), height \(Int(all.height.rounded())).", false)
     }
 
+    func palMotionCanvas(pageIndex: Int?) -> PKCanvasView? { overlays[self.pageIndex(pageIndex)]?.canvasView }
+
     func palDraw(_ strokes: [String], labels: [PalInk.SketchLabel], at origin: CGPoint?, size: CGSize, color: UIColor?, penWidth: CGFloat?, in place: PalPlace) -> (result: String, isError: Bool) {
         let index = pageIndex(place.pageIndex)
         guard let overlay = overlays[index] else {

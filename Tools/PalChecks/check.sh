@@ -11,9 +11,10 @@ extract_type() {
 {
   print 'import Foundation
 import CoreGraphics'
+  extract_type PalResampler "$pal/PalLocalSpeech.swift"
   extract_type PalStepScanner "$pal/PalLesson.swift"
   extract_type PalSpot "$pal/PalPageSupport.swift"
   extract_type PalMemory "$pal/StudyPalMemory.swift"
 } > "$work/Types.swift"
-xcrun swiftc -swift-version 6 -O "$work/Types.swift" "$pal"/{PalGPTContext,PalMemorySearch,PalEffortJudge,PalVoiceTranscript}.swift "$here/main.swift" -o "$work/check"
+xcrun swiftc -swift-version 6 -O "$work/Types.swift" "$pal"/{PalGPTContext,PalMemorySearch,PalEffortJudge,PalVoiceTranscript,PalLessonClock,PalMotionPath,PalSpeechStyle}.swift "$here/main.swift" -o "$work/check"
 "$work/check"

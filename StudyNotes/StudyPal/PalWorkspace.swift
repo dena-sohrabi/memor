@@ -1,3 +1,4 @@
+import PencilKit
 import UIKit
 
 /// What a window shows: a notebook page or a PDF.
@@ -151,6 +152,7 @@ protocol PalPage: AnyObject {
     /// the box's own coordinates (see `PalInk.sketch`), in `color` (or
     /// their pen's) and `penWidth` (or as thick as theirs), and then
     /// `labels` by hand at its points. Returns what happened, for her.
+    func palMotionCanvas(pageIndex: Int?) -> PKCanvasView?
     func palDraw(_ strokes: [String], labels: [PalInk.SketchLabel], at origin: CGPoint?, size: CGSize, color: UIColor?, penWidth: CGFloat?, in place: PalPlace) -> (result: String, isError: Bool)
     func palMoveItem(_ id: UUID, to origin: CGPoint) -> String?
     func palResizeItem(_ id: UUID, width: CGFloat) -> String?

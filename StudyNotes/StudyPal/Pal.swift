@@ -175,12 +175,12 @@ final class Pal {
             return self.speaksReply || self.callReply != nil ||
                 (self.inFlight?.checkIn == true && self.isVoiceMode && self.speaker.isAvailable)
         }
-        brain.onLessonLine = { [weak self] line, voicedSoFar in
+        brain.onLessonLine = { [weak self] line, voicedSoFar, clock in
             guard let self else { return false }
             if let reply = self.callReply, self.call.isOn {
                 // After anything she said before it, in order.
                 self.sayInCall(voicedSoFar, reply, all: true)
-                await self.queueInCall(line, reply).value
+                await self.queueInCall(line, reply, clock: clock).value
                 return true
             }
             // A check-in is said out loud once she decides to say something.
@@ -190,7 +190,9 @@ final class Pal {
                 self.speaker.begin(answering: "")
             }
             guard self.speaksReply else { return false }
-            self.speaker.sayLine(line)
+            await self.speaker.finishedSaying()
+            guard !Task.isCancelled, self.speaksReply else { return false }
+            self.speaker.sayLine(line, clock: clock)
             await self.speaker.finishedSaying()
             return true
         }
@@ -211,7 +213,15 @@ final class Pal {
             )
         }
         call.context = listener.context
-        call.onStudentSpeech = { [weak self] in self?.dropQueuedSpeech() }
+        call.onPreview = { [weak self] in self?.brain.preparePage() }
+        call.onStudentSpeech = { [weak self] in
+            guard let self else { return }
+            self.brain.preparePage()
+            self.dropQueuedSpeech()
+            if self.brain.isWorking, self.brain.pendingChoice == nil, self.callReply != nil {
+                self.interrupt(keepingQuestion: true)
+            }
+        }
         call.onDelegate = { [weak self] id, request in
             self?.answerInCall(id, request: request)
         }
@@ -342,6 +352,7 @@ final class Pal {
     }
 
     private func dropQueuedSpeech() {
+        callVoice?.cancel()
         callVoiceGeneration += 1
         callVoice = nil
     }
@@ -444,13 +455,14 @@ final class Pal {
     /// Has the call say `text` once it's said what came before, and
     /// returns once it has. Stopping her drops what's still waiting.
     @discardableResult
-    private func queueInCall(_ text: String, _ reply: CallReply) -> Task<Void, Never> {
+    private func queueInCall(_ text: String, _ reply: CallReply, clock: PalLessonClock? = nil) -> Task<Void, Never> {
         callSpoke = true
         let previous = callVoice
         let generation = callVoiceGeneration
         let piece = Task { [weak self] in
             await previous?.value
             guard let self, self.callVoiceGeneration == generation, self.call.isOn else { return }
+            self.call.beginPiece(text, clock: clock)
             switch reply {
             case .delegation(let id): self.call.answer(text, for: id)
             case .say: self.call.say(text)
@@ -521,9 +533,10 @@ final class Pal {
     /// (`finishRecording`), however long you pause.
     func startRecording() {
         lastTalkedAt = .now
-        if brain.isCheckingIn { interrupt() }
+        if brain.isWorking, brain.pendingChoice == nil { interrupt(keepingQuestion: true) }
         hush()
         if isVoiceMode { speaker.warmUp() }
+        brain.preparePage()
         listener.start()
     }
 
@@ -543,6 +556,8 @@ final class Pal {
         guard let page = page ?? PalWorkspace.shared.focusedPage else { return }
         circlingPage?.palStopCircling()
         circlingPage = page
+        brain.preparePage(page)
+        if isVoiceMode, !call.isOn { speaker.warmUp() }
         page.palStartCircling()
         isCircling = true
     }

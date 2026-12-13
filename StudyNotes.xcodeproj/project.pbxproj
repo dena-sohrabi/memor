@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		A1B2C3D40000000000000101 /* GLTFKit2 in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D40000000000000103 /* GLTFKit2 */; };
 		A1B2C3D40000000000000104 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D40000000000000106 /* SwiftMath */; };
+		A1B2C3D40000000000000304 /* WhisperKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D40000000000000306 /* WhisperKit */; };
 		A1B2C3D40000000000000204 /* MemorWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000201 /* MemorWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -68,6 +69,7 @@
 			files = (
 				A1B2C3D40000000000000101 /* GLTFKit2 in Frameworks */,
 				A1B2C3D40000000000000104 /* SwiftMath in Frameworks */,
+				A1B2C3D40000000000000304 /* WhisperKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -135,6 +137,7 @@
 			packageProductDependencies = (
 				A1B2C3D40000000000000103 /* GLTFKit2 */,
 				A1B2C3D40000000000000106 /* SwiftMath */,
+				A1B2C3D40000000000000306 /* WhisperKit */,
 			);
 			productName = StudyNotes;
 			productReference = A1B2C3D400000000000000A1 /* StudyNotes.app */;
@@ -191,6 +194,7 @@
 			packageReferences = (
 				A1B2C3D40000000000000102 /* XCRemoteSwiftPackageReference "GLTFKit2" */,
 				A1B2C3D40000000000000105 /* XCRemoteSwiftPackageReference "SwiftMath" */,
+				A1B2C3D40000000000000305 /* XCRemoteSwiftPackageReference "argmax-oss-swift" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A1B2C3D400000000000000D2 /* Products */;
@@ -548,6 +552,14 @@
 				version = 1.7.3;
 			};
 		};
+		A1B2C3D40000000000000305 /* XCRemoteSwiftPackageReference "argmax-oss-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/argmaxinc/argmax-oss-swift";
+			requirement = {
+				kind = exactVersion;
+				version = 1.1.1;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -560,6 +572,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A1B2C3D40000000000000105 /* XCRemoteSwiftPackageReference "SwiftMath" */;
 			productName = SwiftMath;
+		};
+		A1B2C3D40000000000000306 /* WhisperKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1B2C3D40000000000000305 /* XCRemoteSwiftPackageReference "argmax-oss-swift" */;
+			productName = WhisperKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

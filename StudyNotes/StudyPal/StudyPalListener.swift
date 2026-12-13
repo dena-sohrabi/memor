@@ -3,10 +3,7 @@ import Foundation
 import UIKit
 
 /// Turns what you say to the study pal into text, for voice messages, with
-/// OpenAI's live transcription model (`PalTranscriber`). Your voice streams
-/// to OpenAI while you talk, with the words on your open pages as keywords,
-/// so the terms you're studying come out right, and the text is ready the
-/// moment you're done.
+/// a local or cloud recognizer selected for this recording.
 ///
 /// Tap her (or the mic in her card) and speak, then tap again to send (`start()`, then
 /// `release()`), like dictation in ChatGPT or Claude. A pause never sends
@@ -60,7 +57,7 @@ final class StudyPalListener {
     // correction finishes first on its separate socket.
     @ObservationIgnored private var delivery: Task<Void, Never>?
     @ObservationIgnored private var capture: SpeechCapture?
-    @ObservationIgnored private var transcriber: PalTranscriber?
+    @ObservationIgnored private var transcriber: (any PalSpeechInput)?
     /// Bumped each time listening starts or stops, so late events from an
     /// earlier time don't count.
     @ObservationIgnored private var generation = 0
@@ -100,11 +97,16 @@ final class StudyPalListener {
         noiseFloor = nil
         audioSeconds = 0
         // It connects while the microphone starts.
-        let transcriber: PalTranscriber
+        let transcriber: any PalSpeechInput
         do {
-            transcriber = try PalTranscriber(context: context())
+            let mode = PalHearing.selected
+            if mode.useEnglish || mode == .multilingual {
+                transcriber = PalLocalSpeech(context: context(), mode: mode)
+            } else {
+                transcriber = try PalTranscriber(context: context())
+            }
         } catch {
-            state = .unavailable("Voice messages need an OpenAI key. Add one in Settings, or type instead.")
+            state = .unavailable("Choose an on-device model in Settings → Transcription or add an OpenAI key for cloud transcription.")
             return
         }
         transcriber.onText = { [weak self] text in
@@ -223,7 +225,7 @@ final class StudyPalListener {
 
     /// The microphone's off and all its audio has gone: if you said
     /// something, it's turned into text and goes to her.
-    private func complete(_ transcriber: PalTranscriber) {
+    private func complete(_ transcriber: any PalSpeechInput) {
         generation += 1
         self.transcriber = nil
         // Tapped to send, it goes even if it sounded quiet: you meant to

@@ -16,7 +16,7 @@ final class StudyPalSpeaker {
     nonisolated static let isEnabledKey = "studyPal.speaks"
     /// The setting for which voice she uses.
     nonisolated static let voiceKey = "studyPal.voice"
-    nonisolated static let defaultVoice = "marin"
+    nonisolated static let defaultVoice = "cedar"
     /// The realtime voices. OpenAI recommends marin and cedar for quality.
     nonisolated static let voices = ["marin", "cedar", "coral", "sage", "shimmer", "ballad", "alloy", "ash", "echo", "verse"]
     nonisolated static let recommendedVoices: Set<String> = ["marin", "cedar"]
@@ -50,18 +50,7 @@ final class StudyPalSpeaker {
         Don't add, skip, answer or comment on anything. \
         Speak clearly and warmly at a conversational pace. Pause briefly between steps.
         """
-    /// The same, in Persian, for Persian text. With only the English
-    /// instructions, she said Persian badly. OpenAI advises writing a voice
-    /// model's instructions in the language it should speak, and naming the
-    /// accent (Persian alone can come out as Dari, or read like Arabic).
-    private static let persianStyle = """
-        تو صدای یک معلم خصوصی ماهر و مهربان هستی. خودت هیچ‌وقت تصمیم نمی‌گیری چه بگویی. \
-        دقیقاً همان متنی را که به تو داده‌اند، کلمه به کلمه، به فارسی بگو. \
-        چیزی اضافه نکن، چیزی را جا نینداز، و به آن جواب نده یا درباره‌اش نظر نده. \
-        فارسی را مثل یک تهرانی بگو: فارسیِ ایران با لهجه‌ی معیار تهرانی، نه دری، نه با تلفظ عربی و نه با لهجه‌ی انگلیسی. \
-        کلمه‌های انگلیسیِ داخل متن را انگلیسی بگو. \
-        با لحنی گرم و واضح و سرعت طبیعی صحبت کن. بین مراحل توضیح کمی مکث کن.
-        """
+    private static let persianStyle = PalSpeechStyle.persian
 
     /// From her first word of an answer until she's said all of it (or
     /// was stopped), pauses between sentences included.
@@ -90,7 +79,7 @@ final class StudyPalSpeaker {
     @ObservationIgnored private let engine = AVAudioEngine()
     @ObservationIgnored private let player = AVAudioPlayerNode()
     @ObservationIgnored private var isEngineSetUp = false
-    @ObservationIgnored private let buffers = PendingBuffers()
+    @ObservationIgnored private var buffers = PendingBuffers()
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     @ObservationIgnored private var closeTask: Task<Void, Never>?
 
@@ -177,10 +166,12 @@ final class StudyPalSpeaker {
 
     /// Says one line of a lesson (`PalLesson`), after anything she's still
     /// saying. It isn't part of the answer's text that `feed` reads from.
-    func sayLine(_ markdown: String) {
+    @ObservationIgnored private var lessonClock: PalLessonClock?
+    func sayLine(_ markdown: String, clock: PalLessonClock) {
         guard isOnAnswer else { return }
         let text = Self.spoken(markdown)
         guard !text.isEmpty else { return }
+        lessonClock = clock
         waiting += waiting.isEmpty ? text : " " + text
         sayWhatsWaiting()
         watchPlayback()
@@ -190,7 +181,7 @@ final class StudyPalSpeaker {
     /// stopped, or lost her voice.
     func finishedSaying() async {
         let started = ContinuousClock.now
-        while isOnAnswer, socket != nil {
+        while !Task.isCancelled, isOnAnswer, socket != nil {
             if !isResponding, waiting.isEmpty, buffers.isEmpty { return }
             // Never stuck waiting: no line takes this long to say.
             if ContinuousClock.now - started > .seconds(60) { return }
@@ -200,23 +191,25 @@ final class StudyPalSpeaker {
 
     /// Stops talking now: you interrupted her, or closed her.
     func stop() {
+        lessonClock = nil
         isOnAnswer = false
         waiting = ""
         if isResponding {
             send(["type": "response.cancel"])
-            isResponding = false
+            disconnect()
         }
         if isEngineSetUp { player.stop() }
-        buffers.reset()
+        buffers = PendingBuffers()
         watchTask?.cancel()
         isTalking = false
+        closeWhenIdle()
     }
 
     // MARK: Speaking
 
     private func sayWhatsWaiting() {
         guard isReady, !isResponding, !waiting.isEmpty else { return }
-        let text = waiting
+        let text = PalSpeechStyle.spoken(waiting)
         waiting = ""
         isResponding = true
         isTalking = true
@@ -248,6 +241,8 @@ final class StudyPalSpeaker {
                 play(delta)
             }
         case "response.done":
+            lessonClock?.seal()
+            lessonClock = nil
             // Cancelled pieces are billed for what they said too.
             OpenAIUsage.recordVoice((event["response"] as? [String: Any])?["usage"] as? [String: Any],
                                     model: OpenAIClient.voiceModel, turn: answerID)
@@ -289,8 +284,11 @@ final class StudyPalSpeaker {
         }
         buffers.add()
         // Called on the audio thread: it only counts down.
+        let clock = lessonClock
+        clock?.enqueue(frames)
         let buffers = self.buffers
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable _ in
+            clock?.played(frames)
             buffers.finish()
         }
         if !player.isPlaying { player.play() }
@@ -370,7 +368,7 @@ final class StudyPalSpeaker {
         let session: [String: Any] = [
             "type": "realtime",
             "output_modalities": ["audio"],
-            "instructions": Self.style,
+            "instructions": Self.style + "\n" + PalSpeechStyle.live,
             "audio": [
                 // No turn detection: she only reads out what she's given.
                 "input": ["turn_detection": NSNull()],
@@ -393,6 +391,7 @@ final class StudyPalSpeaker {
                 guard case .string(let text) = message,
                       let data = text.data(using: .utf8),
                       let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                guard self?.socket === socket else { return }
                 self?.handle(event)
             }
         }
@@ -434,15 +433,8 @@ final class StudyPalSpeaker {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Whether `text` is mostly Persian: more of its letters are Persian
-    /// (Arabic script) than not.
     nonisolated static func isPersian(_ text: String) -> Bool {
-        var persian = 0
-        var other = 0
-        for character in text where character.isLetter {
-            if PalInk.isArabicScript(character) { persian += 1 } else { other += 1 }
-        }
-        return persian > other
+        PalSpeechStyle.isPersian(text)
     }
 
     /// Where the last finished sentence in `text` ends: after ".", "!",
