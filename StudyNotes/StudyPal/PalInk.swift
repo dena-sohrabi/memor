@@ -1119,8 +1119,8 @@ nonisolated enum PalInk {
     }
 
     /// How one sketch stroke looks, from the words in brackets at its start
-    /// (`[red bold fill=#FCD5B5 shade=bottom-right] M …`): its line's color
-    /// and weight, a dashed line or none, and paint inside it, with its
+    /// (`[red bold fill=#E53935 shade=bottom-right] M …`): its line's color
+    /// and weight, a dashed line or none, and color inside it, with its
     /// shadow side. A stroke with no brackets is a plain line.
     struct SketchStyle {
         var color: UIColor?
@@ -1129,8 +1129,11 @@ nonisolated enum PalInk {
         var isDashed = false
         var hasLine = true
         var fill: UIColor?
-        /// `fill` with no color: a wash of the line's own color.
+        /// `fill` with no color: the line's own color.
         var fillsWithLineColor = false
+        /// The fill as a soft see-through watercolor wash (`wash`), not
+        /// the flat marker color of a lecture whiteboard.
+        var isWash = false
         /// Toward its shadow side, on the page (y grows down).
         var shade: CGVector?
 
@@ -1150,7 +1153,11 @@ nonisolated enum PalInk {
                 case "fine", "thin": style.weight = 0.6
                 case "dashed": style.isDashed = true
                 case "noline", "no-line", "no_line": style.hasLine = false
-                case "fill", "paint":
+                case "wash", "watercolor", "watercolour":
+                    // `wash=#CDEAC0` is a fill too.
+                    style.isWash = true
+                    if let color = PalColor.parse(value) { style.fill = color }
+                case "fill", "paint", "color-in", "colour-in":
                     if let color = PalColor.parse(value) { style.fill = color } else { style.fillsWithLineColor = true }
                 case "shade", "shadow":
                     style.shade = value.flatMap(direction) ?? CGVector(dx: 0.6, dy: 0.8)
@@ -1172,10 +1179,11 @@ nonisolated enum PalInk {
         }
     }
 
-    /// Inks a sketch's strokes in order, each in its own style, the way an
-    /// illustrator works: a stroke's paint first (a watercolor wash in
-    /// back-and-forth strokes, then a deeper wash on its shadow side), and
-    /// its line over it, crisp.
+    /// Inks a sketch's strokes in order, each in its own style, the way a
+    /// lecturer draws on a whiteboard: a stroke's color first (flat, bright
+    /// marker color laid in back-and-forth strokes, with a deeper marker on
+    /// its shadow side), and its line over it, crisp. A `wash` stroke is
+    /// painted in see-through watercolor instead, with a softer shadow.
     private static func paint(_ items: [(style: SketchStyle, paths: [[CGPoint]])], color: UIColor, penWidth: CGFloat, random: inout SplitMix64) -> Pen {
         var pen = Pen(color: color, width: penWidth, speed: 650)
         for item in items {
@@ -1183,24 +1191,30 @@ nonisolated enum PalInk {
             // Lines as easy to see as her writing: a pale one goes deeper.
             let lineColor = PalInkReading.readable(style.color ?? color)
             let closed = item.paths.filter { $0.count > 2 }
-            if let wash = style.fill ?? (style.fillsWithLineColor ? lineColor : nil), !closed.isEmpty, let paint = pigment(wash) {
+            let wanted = style.fill ?? (style.fillsWithLineColor || style.isWash ? lineColor : nil)
+            if let wanted, !closed.isEmpty, let paint = style.isWash ? pigment(wanted) : markerColor(wanted) {
                 let size = closed.flatMap { $0 }.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
                 let brush = min(max(min(size.width, size.height) / 5, penWidth * 3, 3), 22)
-                // A painter's slant, a little different each time.
+                // A hand's slant, a little different each time.
                 let slant = (-20 + 8 * random.signed()) * .pi / 180
                 let across = CGVector(dx: -sin(slant), dy: cos(slant))
-                pen.ink = PKInk(.watercolor, color: paint)
+                // Marker color is opaque, like the pen: flat and even where
+                // its strokes overlap. Watercolor goes on see-through.
+                let ink: PKInk.InkType = style.isWash ? .watercolor : .pen
+                pen.ink = PKInk(ink, color: paint)
                 pen.width = brush
                 for line in brushLines(closed, width: brush, across: across) {
                     handLine(line, size: brush * 6, pen: &pen, random: &random)
                     pen.pause(0.03)
                 }
                 if let shade = style.shade {
-                    // Two layers toward the shadow side: a soft one, and a
-                    // deeper one at the edge, for a sense of its roundness.
-                    pen.ink = PKInk(.watercolor, color: deeper(paint))
+                    // Toward the shadow side, for a sense of its roundness:
+                    // a band of deeper marker over the far part, or two
+                    // soft layers of wash, the deeper one at the edge.
+                    pen.ink = PKInk(ink, color: deeper(paint))
                     pen.width = brush * 0.8
-                    for from in [0.5, 0.78] as [CGFloat] {
+                    let layers: [CGFloat] = style.isWash ? [0.5, 0.78] : [0.62]
+                    for from in layers {
                         for line in brushLines(closed, width: brush * 0.8, across: shade, from: from) {
                             handLine(line, size: brush * 6, pen: &pen, random: &random)
                             pen.pause(0.03)
@@ -1331,6 +1345,30 @@ nonisolated enum PalInk {
             mixed = UIColor(hue: hue, saturation: richer, brightness: level, alpha: 1)
         }
         return mixed
+    }
+
+    /// The marker for a fill meant to show as `color`: the bright,
+    /// saturated color of a whiteboard marker. A pale tint is drawn in a
+    /// bolder marker of the same hue, so the part stands out from the
+    /// white page and from its neighbors, the way lecture drawings color
+    /// each structure in. Nil for near-white, which would show as nothing.
+    private static func markerColor(_ color: UIColor) -> UIColor? {
+        guard PalInkReading.lightness(of: color) > 0.72 else { return color }
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        guard color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else { return color }
+        // Near white: nothing to see. A pale gray: a mid-gray marker.
+        guard saturation > 0.08 else { return brightness > 0.93 ? nil : UIColor(white: 0.62, alpha: 1) }
+        // Bolder first, keeping it bright (a pale pink becomes a pink
+        // marker); then only a touch deeper if it's still too light to see,
+        // which only a yellow is: deeper still, it would turn olive.
+        let bolder = max(saturation, 0.6)
+        var level = min(brightness, 0.97)
+        var marker = UIColor(hue: hue, saturation: bolder, brightness: level, alpha: 1)
+        while PalInkReading.lightness(of: marker) > 0.85, level > 0.45 {
+            level -= 0.03
+            marker = UIColor(hue: hue, saturation: bolder, brightness: level, alpha: 1)
+        }
+        return marker
     }
 
     /// A deeper shade of a paint color, for its shadow side.
