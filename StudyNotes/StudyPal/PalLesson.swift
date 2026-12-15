@@ -41,6 +41,8 @@ final class PalLesson {
         let say: @MainActor (String) async -> Bool
         /// What she's doing besides talking, for her thought bubble.
         let activity: @MainActor (PalActivity?) -> Void
+        /// Returns once she isn't paused (at once, if she isn't).
+        let whilePaused: @MainActor () async -> Void
     }
 
     private struct Step {
@@ -167,6 +169,10 @@ final class PalLesson {
 
     private func play() async {
         while !isStopped {
+            // Paused: the next step waits (the one playing holds too: her
+            // voice and her hand are paused).
+            await voice.whilePaused()
+            if isStopped { break }
             if played < steps.count {
                 await perform(steps[played], number: played + 1)
                 played += 1

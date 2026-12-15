@@ -19,6 +19,10 @@ import SwiftUI
 ///   it. While the card is closed, a small bubble over her head shows what
 ///   she's saying, and the same line as Voice mode what she's doing.
 /// - The first time you tap her, she asks for a name.
+/// - While she works (an answer, a lesson, reading aloud) with her card
+///   closed, two small buttons sit under her: Pause, which holds her
+///   mid-word and mid-stroke until you tap Resume, and Stop. Her card has
+///   the same two by its text field.
 /// - Rub her to scratch her, and carry her anywhere; she keeps her spot.
 struct PalOverlay: View {
     @Environment(\.scenePhase) private var scenePhase
@@ -90,6 +94,7 @@ struct PalOverlay: View {
                     compose(layout)
                     bubble(layout)
                     thought(layout, size: proxy.size)
+                    workControls(layout)
                     problemButton(layout)
                     choices(in: proxy.size)
                     nameCard(in: proxy.size)
@@ -108,6 +113,8 @@ struct PalOverlay: View {
             .animation(.spring(duration: 0.35, bounce: 0.2), value: voiceProblem?.text)
             .animation(.spring(duration: 0.4, bounce: 0.2), value: isOut)
             .animation(.spring(duration: 0.35, bounce: 0.2), value: pal.isVoiceMode)
+            .animation(.spring(duration: 0.35, bounce: 0.2), value: pal.isBusy)
+            .animation(.spring(duration: 0.35, bounce: 0.2), value: pal.isPaused)
         }
     }
 
@@ -266,6 +273,8 @@ struct PalOverlay: View {
             return heard.isEmpty ? "I'm listening…" : heard
         }
         if let error = brain.errorText { return error }
+        // Paused: her thought says so instead.
+        if pal.isPaused { return nil }
         // A check-in where she hasn't decided to say anything (yet).
         if let last = brain.messages.last(where: { $0.role == .pal }), !last.isShown { return nil }
         let reply = brain.messages.last { $0.role == .pal }?.text ?? ""
@@ -301,10 +310,25 @@ struct PalOverlay: View {
     /// one step to the next, with the words changing inside.
     @ViewBuilder
     private func thought(_ layout: Layout, size: CGSize) -> some View {
-        if layout.palFits, brain.isWorking, let activity = brain.status, !showsCard, !isNaming {
+        if layout.palFits, let activity = pal.isPaused ? PalActivity.paused : brain.isWorking ? brain.status : nil, !showsCard, !isNaming {
             PalThought(activity: activity, spot: layout.thoughtSpot(in: size))
                 .frame(width: size.width, height: size.height)
                 .transition(.opacity)
+        }
+    }
+
+    /// Pause (or Resume) and Stop, under her while she works and her card
+    /// is closed.
+    @ViewBuilder
+    private func workControls(_ layout: Layout) -> some View {
+        if layout.palFits, pal.isBusy, !showsCard, !isNaming {
+            PalWorkControls(
+                isPaused: pal.isPaused,
+                onPause: { pal.togglePause() },
+                onStop: { pal.interrupt() }
+            )
+            .position(layout.controlsCenter)
+            .transition(.scale(scale: 0.6).combined(with: .opacity))
         }
     }
 
@@ -401,6 +425,8 @@ struct PalOverlay: View {
     // MARK: State
 
     private var mood: StudyPalMood {
+        // Paused: she rests until you let her go on.
+        if pal.isPaused { return .idle }
         if pal.speaker.isTalking || pal.call.isTalking { return .talking }
         // What you said is still being turned into text: she's on it.
         if pal.listener.isTranscribing { return .thinking }
@@ -510,6 +536,9 @@ struct PalOverlay: View {
     ///   beside her.
     /// - Over her head: the bubble (Chat mode) or the "!" (Voice mode), and
     ///   her thought bubble while she uses a tool, a little to one side.
+    /// - Under her feet (past the compose box, if it's there), while she
+    ///   works: Pause and Stop. Over her head instead when there's no room
+    ///   below, or Chat mode's bubble is down there.
     fileprivate struct Layout {
         var pal: CGSize
         var palCenter: CGPoint
@@ -522,6 +551,8 @@ struct PalOverlay: View {
         /// Where it grows out from, nearest her.
         var composeAnchor: UnitPoint
         var problemCenter: CGPoint
+        /// The middle of Pause and Stop.
+        var controlsCenter: CGPoint
         /// Where the bubble starts: the middle of its bottom edge, just over
         /// her head (or of its top edge, just under her).
         var bubbleAnchor: CGPoint
@@ -552,6 +583,8 @@ struct PalOverlay: View {
         static let composeHeight: CGFloat = 46
         /// Room for it to grow to four lines.
         static let composeRoom: CGFloat = 130
+        /// Pause and Stop, side by side.
+        static let controlsSize = CGSize(width: 88, height: 40)
 
         /// Her card is never taller than about half the window.
         static func panelMaxHeight(in size: CGSize) -> CGFloat {
@@ -662,6 +695,13 @@ struct PalOverlay: View {
             )
             bubbleRoom = max(bubbleAbove ? roomAbove : roomBelow, 60)
             problemCenter = CGPoint(x: center.x, y: roomAbove >= 40 ? overHead - 4 : underFeet + 4)
+            let controls = Self.controlsSize
+            let controlsX = min(max(center.x, controls.width / 2 + 12), size.width - controls.width / 2 - 12)
+            if roomBelow >= controls.height, isVoice || bubbleAbove {
+                controlsCenter = CGPoint(x: controlsX, y: foot + 4 + controls.height / 2)
+            } else {
+                controlsCenter = CGPoint(x: controlsX, y: max(top - 4 - controls.height / 2, safeTop + 8 + controls.height / 2))
+            }
 
             if !isVoice, besideRoom >= 240 {
                 besideTop = composeEdge.y - Self.composeHeight
@@ -761,6 +801,42 @@ private struct PalModeMenu: View {
         .accessibilityLabel("\(title) Mode")
         .accessibilityHint(detail)
         .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// Pause (Resume, while paused) and Stop, for while she works: small glass
+/// buttons under her.
+private struct PalWorkControls: View {
+    let isPaused: Bool
+    let onPause: () -> Void
+    let onStop: () -> Void
+
+    var body: some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                button(
+                    symbol: isPaused ? "play.fill" : "pause.fill",
+                    label: isPaused ? "Resume" : "Pause",
+                    tint: isPaused ? .accentColor : .secondary,
+                    action: onPause
+                )
+                button(symbol: "stop.fill", label: "Stop", tint: .secondary, action: onStop)
+            }
+        }
+    }
+
+    private func button(symbol: String, label: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(tint)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 40, height: 40)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 

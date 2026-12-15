@@ -178,6 +178,14 @@ final class PalBrain {
     private(set) var pendingChoice: PalChoice?
     /// The turn running now is a check-in she started on her own.
     private(set) var isCheckingIn = false
+    /// You paused her in the middle of her work: she holds before her next
+    /// step, tool or round, her hand stops mid-stroke, and what she writes
+    /// meanwhile waits to show, until you resume or stop her.
+    private(set) var isPaused = false
+    @ObservationIgnored private var pauseWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Her reply changed while she was paused, to show on resume: whether
+    /// what's said out loud changed too. Nil when nothing's waiting.
+    @ObservationIgnored private var heldReply: Bool?
 
     /// She's writing her reply, rather than thinking or using a tool.
     var isAnswering: Bool {
@@ -438,9 +446,39 @@ final class PalBrain {
         return Self.talkEffort
     }
 
+    /// Holds her where she is (`isPaused`).
+    func pause() {
+        guard isWorking, !isPaused else { return }
+        isPaused = true
+        PalHand.shared.pause()
+    }
+
+    /// Lets her go on from where she was paused.
+    func resume() {
+        guard isPaused else { return }
+        isPaused = false
+        PalHand.shared.resume()
+        if let voicedChanged = heldReply {
+            heldReply = nil
+            if let id = turnReplyID { showReply(id: id, voicedChanged: voicedChanged) }
+        }
+        let waiting = pauseWaiters
+        pauseWaiters = []
+        for waiter in waiting { waiter.resume() }
+    }
+
+    /// Returns at once, or, while she's paused, once you resume or stop her.
+    func whilePaused() async {
+        while isPaused {
+            await withCheckedContinuation { pauseWaiters.append($0) }
+        }
+    }
+
     /// Stops her answer. A lesson stops after the step it's on, and what
     /// she's writing goes on the page at once.
     func cancel() {
+        // Whatever's waiting on a pause goes on, and finds it's stopped.
+        resume()
         resolveChoice("They stopped you before choosing.")
         for lesson in lessons.values { lesson.stop() }
         PalHand.shared.finishAll()
@@ -472,6 +510,7 @@ final class PalBrain {
             Self.log.notice("\(ended, privacy: .public)")
         }
         rememberTalk()
+        resume()
         resolveChoice("They started a new topic.")
         endLessons()
         task?.cancel()
@@ -701,6 +740,8 @@ final class PalBrain {
                 + ": \(rounds) rounds, \(totals.requests) requests, context \(AIUsageFormat.tokens(totals.lastContext)), " + String(format: "$%.4f", totals.cost)
             Self.log.notice("\(summary, privacy: .public)")
             if turnID == token {
+                // A turn that ended while paused (it failed) isn't paused.
+                resume()
                 talk.cost += totals.cost
                 if totals.lastContext > 0 { talk.lastContext = totals.lastContext }
                 isWorking = false
@@ -730,6 +771,13 @@ final class PalBrain {
         /// last tool results.
         var settled = historyCount
         while true {
+            // Paused between rounds: the next one waits.
+            await whilePaused()
+            guard turnID == token else { return }
+            if Task.isCancelled {
+                stop(replyID: replyID, settled: settled, historyCount: historyCount, before: before)
+                return
+            }
             // What she wrote and taught before this response stays as it is.
             replyParts.fold()
             let round: Round
@@ -740,6 +788,8 @@ final class PalBrain {
                 }
             } catch {
                 guard turnID == token else { return }
+                // Nothing's left to pause: what she wrote while paused shows.
+                resume()
                 if Task.isCancelled || error is CancellationError {
                     stop(replyID: replyID, settled: settled, historyCount: historyCount, before: before)
                 } else {
@@ -789,6 +839,9 @@ final class PalBrain {
             }
             var outputs: [(call: Call, outcome: PalTools.Outcome)] = []
             for call in round.calls {
+                // Paused: the next tool waits.
+                await whilePaused()
+                guard turnID == token else { return }
                 if Task.isCancelled {
                     stop(replyID: replyID, settled: settled, historyCount: historyCount, before: before)
                     return
@@ -861,6 +914,9 @@ final class PalBrain {
             activity: { [weak self] activity in
                 guard let self, self.turnID == token else { return }
                 self.status = activity
+            },
+            whilePaused: { [weak self] in
+                await self?.whilePaused()
             }
         )
         let lesson = PalLesson(context: context, voice: voice)
@@ -1575,6 +1631,10 @@ final class PalBrain {
     /// on as it's read out. `voicedChanged` false: only a lesson's line was
     /// added, which the lesson says itself.
     private func showReply(id: Message.ID, voicedChanged: Bool = true) {
+        if isPaused {
+            heldReply = (heldReply ?? false) || voicedChanged
+            return
+        }
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
         messages[index].text = replyParts.shownReply
         if voicedChanged { onReply?(replyParts.voicedReply, false) }

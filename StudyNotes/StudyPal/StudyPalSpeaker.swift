@@ -71,6 +71,9 @@ final class StudyPalSpeaker {
     private(set) var finishedAnswers = 0
     /// Why she couldn't speak the last answer, if something went wrong.
     private(set) var problem: String?
+    /// You paused her mid-sentence: what she hasn't said yet waits,
+    /// and goes on from the same word when you resume.
+    private(set) var isPaused = false
 
     @ObservationIgnored private var socket: URLSessionWebSocketTask?
     @ObservationIgnored private var receiveTask: Task<Void, Never>?
@@ -190,17 +193,35 @@ final class StudyPalSpeaker {
     /// Returns once she's said everything she's been given so far, or was
     /// stopped, or lost her voice.
     func finishedSaying() async {
-        let started = ContinuousClock.now
+        var started = ContinuousClock.now
         while isOnAnswer, socket != nil {
             if !isResponding, waiting.isEmpty, buffers.isEmpty { return }
+            // Paused: however long that takes doesn't count.
+            if isPaused { started = .now }
             // Never stuck waiting: no line takes this long to say.
             if ContinuousClock.now - started > .seconds(60) { return }
             try? await Task.sleep(for: .milliseconds(60))
         }
     }
 
+    /// Holds her voice where it is, mid-word if need be. What's still
+    /// coming in from the voice waits with it.
+    func pause() {
+        guard isTalking || isOnAnswer, !isPaused else { return }
+        isPaused = true
+        if isEngineSetUp { player.pause() }
+    }
+
+    /// Goes on from where she was paused.
+    func resume() {
+        guard isPaused else { return }
+        isPaused = false
+        if isEngineSetUp, !buffers.isEmpty, startAudio() { player.play() }
+    }
+
     /// Stops talking now: you interrupted her, or closed her.
     func stop() {
+        isPaused = false
         isOnAnswer = false
         waiting = ""
         if isResponding {
@@ -294,7 +315,7 @@ final class StudyPalSpeaker {
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable _ in
             buffers.finish()
         }
-        if !player.isPlaying { player.play() }
+        if !player.isPlaying, !isPaused { player.play() }
     }
 
     private func startAudio() -> Bool {

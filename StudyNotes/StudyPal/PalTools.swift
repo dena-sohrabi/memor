@@ -26,6 +26,8 @@ struct PalActivity: Hashable {
     var symbol: String?
 
     static let thinking = PalActivity(text: "Thinking…")
+    /// You paused her in the middle of her work.
+    static let paused = PalActivity(text: "Paused", symbol: "pause.fill")
 }
 
 /// Everything the study pal can do, as tools for her model: look closely

@@ -59,6 +59,27 @@ final class PalHand {
     /// She's writing, or has more to write.
     var isWriting: Bool { !jobs.isEmpty }
 
+    /// You paused her: her pen stops where it is, mid-stroke, and nothing
+    /// else she was given starts, until you resume.
+    private(set) var isPaused = false
+
+    func pause() {
+        guard !isPaused else { return }
+        isPaused = true
+        if let view = current?.view {
+            for layer in Self.animatedLayers(in: view.layer) { Self.freeze(layer) }
+        }
+    }
+
+    func resume() {
+        guard isPaused else { return }
+        isPaused = false
+        if let view = current?.view {
+            for layer in Self.animatedLayers(in: view.layer) { Self.thaw(layer) }
+        }
+        startNext()
+    }
+
     /// Ink she's writing on `canvas`, or about to, that isn't on its page
     /// yet: what she puts next keeps clear of it too.
     func pendingStrokes(on canvas: PKCanvasView) -> [PKStroke] {
@@ -122,10 +143,15 @@ final class PalHand {
         }
         job.view = view
         job.timer = Task { [weak self, weak job] in
-            let end = ContinuousClock.now + .seconds(duration)
+            var end = ContinuousClock.now + .seconds(duration)
+            var tick = ContinuousClock.now
             while ContinuousClock.now < end {
                 try? await Task.sleep(for: .milliseconds(33))
                 guard let job, !job.isDone else { return }
+                // Paused: the time it stays paused is added on.
+                let now = ContinuousClock.now
+                if self?.isPaused == true { end += now - tick }
+                tick = now
                 // Left the screen (the page closed): it goes on at once.
                 if canvas.window == nil { break }
                 // Zooming while she writes: the writing stays on the page.
@@ -165,6 +191,8 @@ final class PalHand {
             for waiter in waiting { waiter.resume() }
             return
         }
+        // Paused: it starts once you resume.
+        guard !isPaused else { return }
         current = next
         start(next)
     }
@@ -205,6 +233,38 @@ final class PalHand {
             }
             total = previousEnd
         }
+    }
+
+    // MARK: Pausing
+
+    /// The layers of the writing that move: each stroke's line in the
+    /// mask, and the tip of her pen. Each is paused on its own, since a
+    /// mask isn't counted as one of its layer's sublayers.
+    private static func animatedLayers(in root: CALayer) -> [CALayer] {
+        var found: [CALayer] = []
+        func visit(_ layer: CALayer) {
+            if !(layer.animationKeys() ?? []).isEmpty { found.append(layer) }
+            layer.sublayers?.forEach(visit)
+            if let mask = layer.mask { visit(mask) }
+        }
+        visit(root)
+        return found
+    }
+
+    private static func freeze(_ layer: CALayer) {
+        guard layer.speed != 0 else { return }
+        let now = layer.convertTime(CACurrentMediaTime(), from: nil)
+        layer.speed = 0
+        layer.timeOffset = now
+    }
+
+    private static func thaw(_ layer: CALayer) {
+        guard layer.speed == 0 else { return }
+        let pausedAt = layer.timeOffset
+        layer.speed = 1
+        layer.timeOffset = 0
+        layer.beginTime = 0
+        layer.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - pausedAt
     }
 
     // MARK: The writing on screen

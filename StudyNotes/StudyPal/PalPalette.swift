@@ -129,7 +129,9 @@ struct PalPalette: View {
                         )
                     }
 
-                    if brain.isWorking, !brain.isAnswering, !brain.isCheckingIn || brain.status != nil {
+                    if pal.isPaused {
+                        PalStatusLine(activity: .paused)
+                    } else if brain.isWorking, !brain.isAnswering, !brain.isCheckingIn || brain.status != nil {
                         PalStatusLine(activity: brain.status ?? .thinking)
                     }
 
@@ -256,6 +258,16 @@ struct PalPalette: View {
                 PalMicButton(style: .inline)
                     .disabled(!pal.hasKey)
                 if brain.isWorking, draft.isEmpty {
+                    if pal.isBusy {
+                        Button { pal.togglePause() } label: {
+                            Image(systemName: pal.isPaused ? "play.circle.fill" : "pause.circle.fill")
+                                .font(.system(size: 30))
+                                .contentTransition(.symbolEffect(.replace))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(pal.isPaused ? Color.accentColor : Color.secondary)
+                        .accessibilityLabel(pal.isPaused ? "Resume" : "Pause")
+                    }
                     Button { pal.interrupt() } label: {
                         Image(systemName: "stop.circle.fill")
                             .font(.system(size: 30))

@@ -339,6 +339,39 @@ final class Pal {
         brain.cancel()
     }
 
+    /// She's in the middle of something you can pause or stop: an answer
+    /// (not a check-in she's still keeping quiet about, nor options
+    /// waiting for you), or reading one out loud.
+    var isBusy: Bool {
+        if speaker.isTalking { return true }
+        guard brain.isWorking, brain.pendingChoice == nil else { return false }
+        if brain.isCheckingIn, brain.status == nil,
+           brain.messages.last(where: { $0.role == .pal })?.isShown != true { return false }
+        return true
+    }
+
+    /// You paused her: her work, her hand, or her voice.
+    var isPaused: Bool { brain.isPaused || speaker.isPaused }
+
+    /// Holds her where she is, mid-word and mid-stroke: her next step,
+    /// tool or round waits until you resume. Stop (`interrupt`) still
+    /// stops her, and a new message stops her and goes first.
+    func pause() {
+        guard isBusy else { return }
+        brain.pause()
+        speaker.pause()
+    }
+
+    /// She goes on from where you paused her.
+    func resume() {
+        brain.resume()
+        speaker.resume()
+    }
+
+    func togglePause() {
+        if isPaused { resume() } else { pause() }
+    }
+
     // MARK: Checking in
 
     /// Whether now is a time she could check in: she has a mind, and
